@@ -1,0 +1,496 @@
+from datetime import datetime, timedelta, timezone
+from typing import Optional
+from fastapi import APIRouter, Depends, Header, HTTPException, status
+
+from app.core.config import Settings, get_settings
+from app.core.security import sanitize_plain_text, validate_safe_id
+from app.core.supabase_client import SupabaseBackendClient
+from app.risk.schemas import RiskAssessmentRequest
+from app.schemas.complaint import (
+    AnalyzeTextRequest,
+    AnalyzeTextResponse,
+    ComplaintAnalysisRequest,
+    ComplaintAnalysisResponse,
+    ComplaintProcessResponse,
+    CorroborateComplaintRequest,
+    CorroborateComplaintResponse,
+    RoutingRequest,
+    RoutingResponse,
+    WardLookupRequest,
+    WardLookupResponse,
+)
+from app.schemas.duplicate import DuplicateCheckPayload
+from app.services.analysis_service import AIAnalysisService
+from app.services.duplicate_service import DuplicateDetectionService
+from app.services.risk_service import RiskAssessmentService
+from app.services.routing_service import ComplaintRoutingService
+from app.services.ward_service import WardMappingService
+
+router = APIRouter(prefix="/api/v1", tags=["complaints-ai"])
+nlp_router = APIRouter(tags=["nlp-classification"])
+
+
+@nlp_router.post("/analyze-text", response_model=AnalyzeTextResponse)
+async def analyze_text_endpoint(
+    payload: AnalyzeTextRequest,
+    settings: Settings = Depends(get_settings),
+) -> AnalyzeTextResponse:
+    """Analyze complaint title and description using the modular NLP classification engine."""
+    service = AIAnalysisService(settings)
+    return await service.analyze_text(payload)
+
+
+async def require_authenticated_user(
+    authorization: Optional[str] = Header(default=None),
+    settings: Settings = Depends(get_settings),
+) -> tuple[str, SupabaseBackendClient]:
+    """Validate Bearer JWT via Supabase Auth and return authenticated user_id + backend client."""
+    client = SupabaseBackendClient(settings)
+    if not client.is_configured:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Supabase backend credentials are not configured in ai-service/.env.",
+        )
+    if not authorization or not authorization.lower().startswith("bearer "):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Missing or invalid Bearer authorization header.",
+        )
+    token = authorization.split(" ", 1)[1].strip()
+    user = await client.get_user_from_token(token)
+    if not user or not user.get("id"):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired session token.",
+        )
+    return str(user["id"]), client
+
+
+@router.post("/analyze", response_model=ComplaintAnalysisResponse)
+async def analyze_complaint(
+    payload: ComplaintAnalysisRequest,
+    settings: Settings = Depends(get_settings),
+) -> ComplaintAnalysisResponse:
+    """Run AI complaint analysis pipeline."""
+    service = AIAnalysisService(settings)
+    return await service.analyze_complaint(payload)
+
+
+@router.post("/route", response_model=RoutingResponse)
+async def route_complaint(payload: RoutingRequest) -> RoutingResponse:
+    """Resolve department routing and SLA for a complaint."""
+    service = ComplaintRoutingService()
+    return await service.resolve_department(payload)
+
+
+@router.post("/ward-lookup", response_model=WardLookupResponse)
+async def lookup_ward(payload: WardLookupRequest) -> WardLookupResponse:
+    """Resolve ward and zone from coordinates."""
+    service = WardMappingService()
+    return await service.lookup_ward_and_zone(payload)
+
+
+@router.post("/complaints/{complaint_id}/process", response_model=ComplaintProcessResponse)
+async def process_submitted_complaint(
+    complaint_id: str,
+    auth_ctx: tuple[str, SupabaseBackendClient] = Depends(require_authenticated_user),
+    settings: Settings = Depends(get_settings),
+) -> ComplaintProcessResponse:
+    """
+    Server-side triage pipeline triggered after a citizen submits a complaint:
+    1. Verifies the authenticated user owns the complaint.
+    2. Runs AI category/severity classification.
+    3. Identifies ward & zone from GPS coordinates (if provided).
+    4. Resolves assigned department & SLA due_at on the server (never client-supplied).
+    5. Updates complaint to 'triaged' and records a citizen notification.
+    """
+    user_id, client = auth_ctx
+    validate_safe_id(complaint_id, "complaint_id")
+
+    rows = await client.select(
+        "complaints",
+        select_cols="*",
+        filters={"id": f"eq.{complaint_id}"},
+        limit=1,
+    )
+    if not rows:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Complaint not found.")
+
+    complaint = rows[0]
+    if str(complaint.get("citizen_id")) != user_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You are not authorized to process this complaint.",
+        )
+
+    # 1. NLP Analysis
+    analysis_service = AIAnalysisService(settings)
+    nlp_result = await analysis_service.analyze_text(
+        AnalyzeTextRequest(
+            title=str(complaint.get("title", "")),
+            description=str(complaint.get("description", "")),
+        )
+    )
+
+    existing_cat = str(complaint.get("category") or "").strip()
+    resolved_category = (
+        existing_cat
+        if existing_cat and existing_cat.lower() not in {"auto", "pending ai", "unspecified"}
+        else nlp_result.predicted_category
+    )
+
+    # 2. Ward & Zone Identification from coordinates (never randomly assign a ward)
+    ward_id = complaint.get("ward_id")
+    zone_id = complaint.get("zone_id")
+    ward_code: Optional[str] = None
+    zone_code: Optional[str] = None
+    location_verification_status = "manual_unverified"
+    needs_location_verification = not bool(ward_id)
+
+    if complaint.get("latitude") is not None and complaint.get("longitude") is not None:
+        ward_service = WardMappingService()
+        ward_result = await ward_service.lookup_ward_and_zone(
+            WardLookupRequest(
+                latitude=float(complaint["latitude"]),
+                longitude=float(complaint["longitude"]),
+            )
+        )
+        if ward_result.location_verified and ward_result.ward_code:
+            ward_code = ward_result.ward_code
+            zone_code = ward_result.zone_code
+            location_verification_status = "verified_polygon"
+            needs_location_verification = False
+            if ward_result.ward_id and ward_result.zone_id:
+                ward_id = ward_result.ward_id
+                zone_id = ward_result.zone_id
+            else:
+                matched_wards = await client.select(
+                    "wards",
+                    select_cols="id,zone_id",
+                    filters={"ward_number": f"eq.{ward_code}"},
+                    limit=1,
+                )
+                if matched_wards:
+                    ward_id = matched_wards[0]["id"]
+                    zone_id = matched_wards[0]["zone_id"]
+        else:
+            # Outside supported polygons or missing boundaries: preserve manual ward if chosen, flag unverified
+            location_verification_status = (
+                "missing_boundaries"
+                if ward_result.status == "unverified_no_boundaries"
+                else "outside_boundaries"
+            )
+            needs_location_verification = True
+
+    if not ward_code and ward_id:
+        ward_rows = await client.select(
+            "wards",
+            select_cols="ward_number,zones(zone_code)",
+            filters={"id": f"eq.{ward_id}"},
+            limit=1,
+        )
+        if ward_rows:
+            ward_code = ward_rows[0].get("ward_number")
+            zone_code = (ward_rows[0].get("zones") or {}).get("zone_code")
+
+    # 3. Hybrid Risk & Severity Assessment
+    risk_service = RiskAssessmentService(settings)
+    risk_result = await risk_service.assess_risk(
+        RiskAssessmentRequest(
+            title=str(complaint.get("title", "")),
+            description=str(complaint.get("description", "")),
+            nlp_category=resolved_category,
+            nlp_subcategory=nlp_result.predicted_subcategory,
+            text_confidence=nlp_result.confidence,
+            latitude=complaint.get("latitude"),
+            longitude=complaint.get("longitude"),
+            ward_code=ward_code,
+            zone_code=zone_code,
+            address=complaint.get("address"),
+        )
+    )
+    resolved_severity = risk_result.db_severity
+
+    # 4. Automated Department & Local Officer Routing + SLA + Escalations
+    routing_service = ComplaintRoutingService(settings)
+    routing_result = await routing_service.route_and_notify(
+        client=client,
+        complaint_id=complaint_id,
+        complaint_number=str(complaint["complaint_number"]),
+        category=resolved_category,
+        subcategory=complaint.get("subcategory") or nlp_result.predicted_subcategory,
+        severity=resolved_severity,
+        ward_id=ward_id,
+        ward_code=ward_code,
+        zone_id=zone_id,
+    )
+
+    due_at = (datetime.now(timezone.utc) + timedelta(hours=routing_result.sla_hours)).isoformat()
+    final_status = "assigned" if routing_result.officer_id else "triaged"
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    # 4b. Duplicate incident check (link high-confidence or suggest low-confidence to staff)
+    duplicate_parent_id: Optional[str] = None
+    duplicate_confidence: Optional[float] = None
+    duplicate_review_status = "none"
+
+    try:
+        dup_service = DuplicateDetectionService(settings)
+        dup_res = await dup_service.check_duplicates(
+            DuplicateCheckPayload(
+                title=str(complaint.get("title", "")),
+                description=str(complaint.get("description", "")),
+                category=resolved_category,
+                subcategory=complaint.get("subcategory") or nlp_result.predicted_subcategory,
+                latitude=complaint.get("latitude"),
+                longitude=complaint.get("longitude"),
+                ward_id=ward_id,
+                exclude_complaint_id=complaint_id,
+            ),
+            client=client,
+        )
+        if dup_res.candidates:
+            top_dup = dup_res.candidates[0]
+            duplicate_parent_id = top_dup.complaint_id
+            duplicate_confidence = top_dup.similarity_score
+            if top_dup.match_level == "high":
+                duplicate_review_status = "confirmed_duplicate"
+                primary_rows = await client.select(
+                    "complaints",
+                    select_cols="id,supporting_reports_count,risk_score",
+                    filters={"id": f"eq.{duplicate_parent_id}"},
+                    limit=1,
+                )
+                if primary_rows:
+                    p = primary_rows[0]
+                    await client.update_rows(
+                        "complaints",
+                        {
+                            "supporting_reports_count": int(p.get("supporting_reports_count") or 0) + 1,
+                            "duplicate_review_status": "linked_primary",
+                            "risk_score": min(100.0, float(p.get("risk_score") or 0) + 5.0),
+                        },
+                        filters={"id": f"eq.{duplicate_parent_id}"},
+                    )
+                await client.insert_row(
+                    "complaint_merge_history",
+                    {
+                        "primary_complaint_id": duplicate_parent_id,
+                        "duplicate_complaint_id": complaint_id,
+                        "confidence_score": duplicate_confidence,
+                        "action": "linked_duplicate",
+                        "notes": f"Linked during automated triage ({', '.join(top_dup.reasons)}).",
+                    },
+                )
+            else:
+                duplicate_review_status = "suggested_review"
+                await client.insert_row(
+                    "complaint_merge_history",
+                    {
+                        "primary_complaint_id": duplicate_parent_id,
+                        "duplicate_complaint_id": complaint_id,
+                        "confidence_score": duplicate_confidence,
+                        "action": "suggested_for_review",
+                        "notes": f"Low-to-moderate duplicate match suggested for staff verification ({', '.join(top_dup.reasons)}).",
+                    },
+                )
+                if routing_result.officer_id:
+                    off_rows = await client.select(
+                        "officers",
+                        select_cols="user_id",
+                        filters={"id": f"eq.{routing_result.officer_id}"},
+                        limit=1,
+                    )
+                    if off_rows:
+                        await client.insert_row(
+                            "notifications",
+                            {
+                                "user_id": off_rows[0]["user_id"],
+                                "complaint_id": complaint_id,
+                                "title": f"Potential Duplicate Suggestion: {complaint['complaint_number']}",
+                                "message": (
+                                    f"Matches {top_dup.complaint_number} at "
+                                    f"{int(round(top_dup.similarity_score * 100))}% similarity. Verify merge."
+                                ),
+                                "notification_type": "info",
+                                "is_read": False,
+                            },
+                        )
+    except Exception:
+        pass
+
+    # 5. Update complaint securely via service role (preserving separate ai_severity & model version audit)
+    combined_model_version = f"{nlp_result.model_version}+{settings.ai_risk_model_version}"
+    update_payload = {
+        "category": resolved_category,
+        "subcategory": complaint.get("subcategory") or nlp_result.predicted_subcategory,
+        "severity": resolved_severity,
+        "ai_severity": resolved_severity,
+        "ai_confidence": nlp_result.confidence,
+        "ai_model_version": combined_model_version,
+        "risk_score": risk_result.risk_score,
+        "needs_human_review": risk_result.review_recommended,
+        "risk_assessment": risk_result.model_dump(),
+        "ward_id": ward_id,
+        "zone_id": zone_id,
+        "location_verification_status": location_verification_status,
+        "needs_location_verification": needs_location_verification,
+        "assigned_department_id": routing_result.department_id,
+        "assigned_officer_id": routing_result.officer_id,
+        "routing_status": routing_result.routing_status,
+        "routing_explanation": routing_result.explanation,
+        "duplicate_parent_id": duplicate_parent_id,
+        "duplicate_confidence": duplicate_confidence,
+        "duplicate_review_status": duplicate_review_status,
+        "due_at": due_at,
+        "status": final_status,
+        "is_priority": resolved_severity == "High",
+        "assigned_at": now_iso if routing_result.officer_id else None,
+        "escalation_monitoring_started_at": now_iso if resolved_severity == "High" else None,
+    }
+    await client.update_rows("complaints", update_payload, filters={"id": f"eq.{complaint_id}"})
+
+    # Audit log of AI model version and outputs (non-blocking)
+    try:
+        await client.insert_row(
+            "ai_inference_logs",
+            {
+                "complaint_id": complaint_id,
+                "model_version": combined_model_version,
+                "predicted_category": resolved_category,
+                "predicted_subcategory": complaint.get("subcategory") or nlp_result.predicted_subcategory,
+                "predicted_severity": resolved_severity,
+                "confidence": nlp_result.confidence,
+                "risk_score": risk_result.risk_score,
+                "fallback_used": nlp_result.fallback_used,
+                "needs_human_review": risk_result.review_recommended,
+            },
+        )
+    except Exception:
+        pass
+
+    # 6. Notify citizen of AI analysis completion & routing
+    await client.insert_row(
+        "notifications",
+        {
+            "user_id": user_id,
+            "complaint_id": complaint_id,
+            "title": f"AI Analysis Completed: {complaint['complaint_number']}",
+            "message": f"Classified as {resolved_category} ({resolved_severity}, risk {risk_result.risk_score}/100).",
+            "notification_type": "info",
+            "is_read": False,
+        },
+    )
+    await client.insert_row(
+        "notifications",
+        {
+            "user_id": user_id,
+            "complaint_id": complaint_id,
+            "title": f"Complaint {complaint['complaint_number']} {final_status.title()}",
+            "message": (
+                f"Categorized as {resolved_category} ({resolved_severity}) and routed to {routing_result.department_name}."
+                if routing_result.department_name
+                else f"Categorized as {resolved_category} ({resolved_severity}) and queued for central routing review."
+            ),
+            "notification_type": "assignment" if routing_result.officer_id else "status_update",
+            "is_read": False,
+        },
+    )
+
+    return ComplaintProcessResponse(
+        complaint_id=complaint_id,
+        complaint_number=str(complaint["complaint_number"]),
+        status=final_status,
+        category=resolved_category,
+        severity=resolved_severity,
+        ai_confidence=nlp_result.confidence,
+        ward_code=ward_code,
+        zone_code=zone_code,
+        assigned_department_code=routing_result.department_code,
+        assigned_department_name=routing_result.department_name,
+        assigned_officer_id=routing_result.officer_id,
+        routing_status=routing_result.routing_status,
+        routing_explanation=routing_result.explanation,
+        escalated=routing_result.escalated,
+        due_at=due_at,
+        message="AI analysis, hybrid risk assessment, ward mapping, and automated routing completed.",
+    )
+
+
+@router.post("/complaints/corroborate", response_model=CorroborateComplaintResponse)
+async def corroborate_existing_complaint(
+    payload: CorroborateComplaintRequest,
+    auth_ctx: tuple[str, SupabaseBackendClient] = Depends(require_authenticated_user),
+) -> CorroborateComplaintResponse:
+    """
+    Allow an authenticated citizen to support/corroborate an existing complaint by its
+    human-readable complaint_number without exposing the original reporter's private data.
+    """
+    user_id, client = auth_ctx
+    target_number = payload.complaint_number.strip().upper()
+    validate_safe_id(target_number, "complaint_number")
+
+    rows = await client.select(
+        "complaints",
+        select_cols="id,complaint_number,status,risk_score,supporting_reports_count,assigned_officer_id",
+        filters={"complaint_number": f"eq.{target_number}"},
+        limit=1,
+    )
+    if not rows:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No active complaint found with number {target_number}.",
+        )
+
+    target = rows[0]
+    if target.get("status") in ("closed", "rejected"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Complaint {target_number} is already {target['status']} and cannot accept new reports.",
+        )
+
+    cleaned_desc = sanitize_plain_text(payload.additional_description) or ""
+    if len(cleaned_desc) < 5:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Supporting description must contain at least 5 valid characters.",
+        )
+
+    await client.insert_row(
+        "complaint_reports",
+        {
+            "complaint_id": target["id"],
+            "citizen_id": user_id,
+            "additional_description": cleaned_desc,
+        },
+    )
+
+    current_risk = float(target.get("risk_score") or 0)
+    updated_risk = min(100.0, current_risk + 5.0)
+    updated_reports_count = int(target.get("supporting_reports_count") or 0) + 1
+    await client.update_rows(
+        "complaints",
+        {
+            "risk_score": updated_risk,
+            "supporting_reports_count": updated_reports_count,
+            "duplicate_review_status": "linked_primary",
+        },
+        filters={"id": f"eq.{target['id']}"},
+    )
+    await client.insert_row(
+        "complaint_merge_history",
+        {
+            "primary_complaint_id": target["id"],
+            "duplicate_complaint_id": None,
+            "merged_by": user_id,
+            "confidence_score": 1.0,
+            "action": "corroborated_report",
+            "notes": "Citizen attached a supporting report to the existing primary incident.",
+        },
+    )
+
+    return CorroborateComplaintResponse(
+        complaint_number=target_number,
+        status=str(target["status"]),
+        message=f"Your supporting report has been attached to {target_number}.",
+    )

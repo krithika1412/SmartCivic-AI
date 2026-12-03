@@ -82,7 +82,11 @@ export function CitizenHomePage() {
   useEffect(() => {
     if (!userId) return;
     return notificationService.subscribeToUserNotifications(userId, (incoming: NotificationItem) => {
-      setNotifsData((prev) => [incoming, ...(prev ?? [])]);
+      setNotifsData((prev) => {
+        const list = prev ?? [];
+        if (list.some((item) => item.id === incoming.id)) return list;
+        return [incoming, ...list];
+      });
     });
   }, [userId, setNotifsData]);
 

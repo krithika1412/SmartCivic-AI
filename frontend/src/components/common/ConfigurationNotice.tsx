@@ -15,7 +15,7 @@ export function ConfigurationNotice() {
           Copy <code className="rounded bg-amber-100 px-1.5 py-0.5 text-xs">frontend/.env.example</code> to{' '}
           <code className="rounded bg-amber-100 px-1.5 py-0.5 text-xs">frontend/.env</code> and set{' '}
           <code className="rounded bg-amber-100 px-1.5 py-0.5 text-xs">VITE_SUPABASE_URL</code> and{' '}
-          <code className="rounded bg-amber-100 px-1.5 py-0.5 text-xs">VITE_SUPABASE_ANON_KEY</code> to enable live authentication and PostgreSQL queries.
+          <code className="rounded bg-amber-100 px-1.5 py-0.5 text-xs">VITE_SUPABASE_PUBLISHABLE_KEY</code> to enable live authentication and PostgreSQL queries.
         </p>
         <p className="flex items-center gap-1.5 text-xs text-amber-700">
           <Database className="h-3.5 w-3.5" />

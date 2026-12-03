@@ -1,5 +1,6 @@
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { Toaster } from 'sonner';
+import { ErrorBoundary } from '@/components/common/ErrorBoundary';
 import { ProtectedRoute } from '@/components/guards/ProtectedRoute';
 import { PublicOnlyRoute } from '@/components/guards/PublicOnlyRoute';
 import { RoleGuard } from '@/components/guards/RoleGuard';
@@ -133,12 +134,14 @@ export function AppRoutes() {
 
 export function App() {
   return (
-    <AuthProvider>
-      <BrowserRouter>
-        <AppRoutes />
-      </BrowserRouter>
-      <Toaster position="top-right" richColors closeButton />
-    </AuthProvider>
+    <ErrorBoundary>
+      <AuthProvider>
+        <BrowserRouter>
+          <AppRoutes />
+        </BrowserRouter>
+        <Toaster position="top-right" richColors closeButton />
+      </AuthProvider>
+    </ErrorBoundary>
   );
 }
 

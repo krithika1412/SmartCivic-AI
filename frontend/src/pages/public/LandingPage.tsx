@@ -132,7 +132,7 @@ export function LandingPage() {
             ) : (
               <p className="text-sm text-amber-700">
                 Awaiting <code className="rounded bg-slate-100 px-1 py-0.5 text-xs">VITE_SUPABASE_URL</code> and{' '}
-                <code className="rounded bg-slate-100 px-1 py-0.5 text-xs">VITE_SUPABASE_ANON_KEY</code> in{' '}
+                <code className="rounded bg-slate-100 px-1 py-0.5 text-xs">VITE_SUPABASE_PUBLISHABLE_KEY</code> in{' '}
                 <code className="rounded bg-slate-100 px-1 py-0.5 text-xs">frontend/.env</code>.
               </p>
             )}

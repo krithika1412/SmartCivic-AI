@@ -60,7 +60,7 @@ export const authService = {
     if (!supabase) {
       return {
         data: null,
-        error: 'Supabase is not configured. Add VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY to frontend/.env.',
+        error: 'Supabase is not configured. Add VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY to frontend/.env.',
         isUnconfigured: true,
       };
     }
@@ -81,7 +81,7 @@ export const authService = {
     if (!supabase) {
       return {
         data: null,
-        error: 'Supabase is not configured. Add VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY to frontend/.env.',
+        error: 'Supabase is not configured. Add VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY to frontend/.env.',
         isUnconfigured: true,
       };
     }
@@ -112,7 +112,7 @@ export const authService = {
     if (!supabase) {
       return {
         data: null,
-        error: 'Supabase is not configured. Add VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY to frontend/.env.',
+        error: 'Supabase is not configured. Add VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY to frontend/.env.',
         isUnconfigured: true,
       };
     }
@@ -136,7 +136,7 @@ export const authService = {
     if (!supabase) {
       return {
         data: null,
-        error: 'Supabase is not configured. Add VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY to frontend/.env.',
+        error: 'Supabase is not configured. Add VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY to frontend/.env.',
         isUnconfigured: true,
       };
     }

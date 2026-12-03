@@ -55,23 +55,32 @@ export function TopNav({ onMenuToggle }: TopNavProps) {
 
     const loadNotifications = async () => {
       setIsLoadingNotifs(true);
-      const res = await notificationService.listForUser(profile.id);
-      if (!active) return;
-      if (res.error) {
-        setNotifError(res.error);
+      try {
+        const res = await notificationService.listForUser(profile.id);
+        if (!active) return;
+        if (res.error) {
+          setNotifError(res.error);
+          setNotifications([]);
+        } else {
+          setNotifError(null);
+          setNotifications(res.data ?? []);
+        }
+      } catch (err) {
+        if (!active) return;
+        setNotifError(err instanceof Error ? err.message : 'Unable to load notifications.');
         setNotifications([]);
-      } else {
-        setNotifError(null);
-        setNotifications(res.data ?? []);
+      } finally {
+        if (active) setIsLoadingNotifs(false);
       }
-      setIsLoadingNotifs(false);
     };
 
     void loadNotifications();
     const unsubscribe = notificationService.subscribeToUserNotifications(
       profile.id,
       (incoming) => {
-        setNotifications((prev) => [incoming, ...prev]);
+        setNotifications((prev) =>
+          prev.some((item) => item.id === incoming.id) ? prev : [incoming, ...prev],
+        );
         toast.info(incoming.title, { description: incoming.message });
       },
     );

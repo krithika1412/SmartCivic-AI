@@ -1,0 +1,124 @@
+{
+  "model_type": "mobilenet_v3_small_onnx_transfer",
+  "backbone": "torchvision.models.mobilenet_v3_small (ImageNet-1K pretrained)",
+  "serialization_format": "onnx",
+  "artifact_filename": "civic_image_model.onnx",
+  "trained_at_utc": "2026-12-10T15:41:43.664188+00:00",
+  "classes": [
+    "Garbage accumulation",
+    "Overflowing waste bins",
+    "Road cracks and damaged pavement",
+    "Road potholes"
+  ],
+  "input_size": 224,
+  "mean": [
+    0.485,
+    0.456,
+    0.406
+  ],
+  "std": [
+    0.229,
+    0.224,
+    0.225
+  ],
+  "confidence_threshold": 0.55,
+  "dataset_splits": {
+    "train": 504,
+    "validation": 108,
+    "test": 108,
+    "per_class_total": {
+      "Garbage accumulation": 180,
+      "Overflowing waste bins": 180,
+      "Road cracks and damaged pavement": 180,
+      "Road potholes": 180
+    },
+    "deduplication": "SHA-256 + 8x8 dHash across all downloaded samples prior to stratified 70/15/15 split"
+  },
+  "dataset_provenance": {
+    "Road potholes": {
+      "source": "HuggingFace: Ryukijano/Pothole-detection-Yolov8 (Roboflow Universe potholes-detection-d4rma)",
+      "license": "CC BY 4.0",
+      "url": "https://huggingface.co/datasets/Ryukijano/Pothole-detection-Yolov8"
+    },
+    "Road cracks and damaged pavement": {
+      "source": "HuggingFace: mohammadnajeeb/concrete_crack_images (Positive cracked surface subset)",
+      "license": "CC BY 4.0",
+      "url": "https://huggingface.co/datasets/mohammadnajeeb/concrete_crack_images"
+    },
+    "Garbage accumulation": {
+      "source": "HuggingFace: keremberke/garbage-object-detection (Roboflow garbage-classification-3)",
+      "license": "CC BY 4.0",
+      "url": "https://huggingface.co/datasets/keremberke/garbage-object-detection"
+    },
+    "Overflowing waste bins": {
+      "source": "HuggingFace: Akhila-9849/Garbage_Bin_overflow_images",
+      "license": "CC BY 4.0",
+      "url": "https://huggingface.co/datasets/Akhila-9849/Garbage_Bin_overflow_images"
+    }
+  },
+  "evaluation": {
+    "best_validation_accuracy": 1.0,
+    "test_accuracy": 0.9907,
+    "macro_f1": 0.9907,
+    "weighted_f1": 0.9907,
+    "per_class": {
+      "Garbage accumulation": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1_score": 1.0,
+        "support": 27
+      },
+      "Overflowing waste bins": {
+        "precision": 0.9643,
+        "recall": 1.0,
+        "f1_score": 0.9818,
+        "support": 27
+      },
+      "Road cracks and damaged pavement": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1_score": 1.0,
+        "support": 27
+      },
+      "Road potholes": {
+        "precision": 1.0,
+        "recall": 0.963,
+        "f1_score": 0.9811,
+        "support": 27
+      }
+    },
+    "confusion_matrix": [
+      [
+        27,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        27,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        27,
+        0
+      ],
+      [
+        0,
+        1,
+        0,
+        26
+      ]
+    ]
+  },
+  "unavailable_classes": {
+    "Drainage blockage": "No clean unauthenticated permissive image-classification dataset available (robotics/hydraulic data excluded).",
+    "Water leakage": "No clean unauthenticated permissive burst-water-pipe street photo dataset available (sensor telemetry excluded).",
+    "Broken streetlights": "Zenodo StreetCare dataset (CC BY 4.0) exceeds 150 GB and monitors day/night ON/OFF status rather than structural pole damage.",
+    "Fallen trees": "Covered in Kaggle Urban Issues Dataset (CC0), which requires Kaggle authentication.",
+    "Damaged public infrastructure": "Covered in Kaggle Urban Issues Dataset (CC0), which requires Kaggle authentication."
+  }
+}

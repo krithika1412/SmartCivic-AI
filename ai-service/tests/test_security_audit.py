@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -129,7 +130,7 @@ class SecurityAuditTests(unittest.TestCase):
                             "address": "House #42 Private Residence Street",
                             "ward_id": "ward-1",
                             "duplicate_parent_id": None,
-                            "created_at": "2026-12-01T11:00:00Z",
+                            "created_at": datetime.now(timezone.utc).isoformat(),
                         }
                     ],
                 ]

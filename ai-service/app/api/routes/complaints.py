@@ -1,10 +1,11 @@
 from datetime import datetime, timedelta, timezone
 from typing import Optional
-from fastapi import APIRouter, Depends, Header, HTTPException, status
+from fastapi import APIRouter, Body, Depends, Header, HTTPException, status
 
 from app.core.config import Settings, get_settings
 from app.core.security import sanitize_plain_text, validate_safe_id
 from app.core.supabase_client import SupabaseBackendClient
+from app.ml.taxonomy import CIVIC_TAXONOMY, UNKNOWN_FALLBACK_CATEGORY, UNKNOWN_FALLBACK_SUBCATEGORY
 from app.risk.schemas import RiskAssessmentRequest
 from app.schemas.complaint import (
     AnalyzeTextRequest,
@@ -14,6 +15,7 @@ from app.schemas.complaint import (
     ComplaintProcessResponse,
     CorroborateComplaintRequest,
     CorroborateComplaintResponse,
+    ProcessComplaintPayload,
     RoutingRequest,
     RoutingResponse,
     WardLookupRequest,
@@ -90,19 +92,38 @@ async def lookup_ward(payload: WardLookupRequest) -> WardLookupResponse:
     return await service.lookup_ward_and_zone(payload)
 
 
+IMAGE_TO_CIVIC_CATEGORY = {
+    "Road potholes": ("Roads and potholes", "Deep pothole"),
+    "Road cracks and damaged pavement": ("Roads and potholes", "Asphalt crack or cave-in"),
+    "Pothole and road surface damage": ("Roads and potholes", "Deep pothole"),
+    "Flooding and water accumulation": ("Drainage and sewage", "Waterlogging due to clogged culvert"),
+    "Drainage blockage": ("Drainage and sewage", "Blocked stormwater drain"),
+    "Water leakage": ("Water supply", "Drinking water pipe leakage"),
+    "Garbage accumulation": ("Garbage and waste management", "Illegal dumping of debris or waste"),
+    "Overflowing waste bins": ("Garbage and waste management", "Overflowing public dustbin"),
+    "Damaged public infrastructure": ("Public safety hazards", "Collapsing retaining wall or structure"),
+    "Fallen trees": ("Parks and public spaces", "Fallen tree or overhanging dangerous branch"),
+    "Fallen trees or obstructions": ("Roads and potholes", "Asphalt crack or cave-in"),
+    "Broken streetlights": ("Streetlights", "Damaged streetlight pole"),
+    "Broken streetlights or visible infrastructure damage": ("Streetlights", "Damaged streetlight pole"),
+    "Open drainage or exposed hazards": ("Drainage and sewage", "Blocked stormwater drain"),
+}
+
+
 @router.post("/complaints/{complaint_id}/process", response_model=ComplaintProcessResponse)
 async def process_submitted_complaint(
     complaint_id: str,
+    payload: Optional[ProcessComplaintPayload] = Body(default=None),
     auth_ctx: tuple[str, SupabaseBackendClient] = Depends(require_authenticated_user),
     settings: Settings = Depends(get_settings),
 ) -> ComplaintProcessResponse:
     """
     Server-side triage pipeline triggered after a citizen submits a complaint:
     1. Verifies the authenticated user owns the complaint.
-    2. Runs AI category/severity classification.
+    2. Runs AI category/severity classification (text NLP, image-only evidence, or combined).
     3. Identifies ward & zone from GPS coordinates (if provided).
     4. Resolves assigned department & SLA due_at on the server (never client-supplied).
-    5. Updates complaint to 'triaged' and records a citizen notification.
+    5. Updates complaint to 'triaged'/'assigned' and records a citizen notification.
     """
     user_id, client = auth_ctx
     validate_safe_id(complaint_id, "complaint_id")
@@ -123,21 +144,71 @@ async def process_submitted_complaint(
             detail="You are not authorized to process this complaint.",
         )
 
-    # 1. NLP Analysis
-    analysis_service = AIAnalysisService(settings)
-    nlp_result = await analysis_service.analyze_text(
-        AnalyzeTextRequest(
-            title=str(complaint.get("title", "")),
-            description=str(complaint.get("description", "")),
-        )
+    title_text = str(complaint.get("title") or "").strip()
+    desc_text = str(complaint.get("description") or "").strip()
+    has_text = len(title_text) >= 3 and len(desc_text) >= 5
+
+    img_category = payload.image_category if payload else None
+    img_confidence = payload.image_confidence if payload else None
+    img_indicators = list(payload.visible_damage_indicators) if payload else []
+    img_usable = payload.image_usable_count if payload else 0
+
+    mapped_img = IMAGE_TO_CIVIC_CATEGORY.get(img_category or "")
+    has_confident_image = bool(
+        mapped_img and img_confidence is not None and img_confidence >= 0.55
     )
+
+    # 1. AI Classification: combine NLP text and CV image evidence when available
+    analysis_service = AIAnalysisService(settings)
+    text_pred_category: Optional[str] = None
+    text_pred_confidence: Optional[float] = None
+    multimodal_conflict = False
+
+    if has_text:
+        nlp_result = await analysis_service.analyze_text(
+            AnalyzeTextRequest(title=title_text, description=desc_text)
+        )
+        text_pred_category = nlp_result.predicted_category
+        text_pred_confidence = nlp_result.confidence
+        ai_cat = nlp_result.predicted_category
+        ai_sub = nlp_result.predicted_subcategory
+        ai_conf = nlp_result.confidence
+        ai_fallback = nlp_result.fallback_used
+        nlp_ver = nlp_result.model_version
+
+        if ai_fallback and has_confident_image and mapped_img is not None:
+            ai_cat, ai_sub = mapped_img
+            ai_conf = round(float(img_confidence or 0.0), 4)
+            ai_fallback = False
+            nlp_ver = f"{nlp_ver}+cv_override"
+        elif (
+            not ai_fallback
+            and has_confident_image
+            and mapped_img is not None
+            and float(img_confidence or 0.0) >= 0.65
+            and mapped_img[0] != ai_cat
+        ):
+            multimodal_conflict = True
+    else:
+        if mapped_img and img_confidence is not None and img_confidence > 0:
+            ai_cat, ai_sub = mapped_img
+            ai_conf = round(float(img_confidence), 4)
+            ai_fallback = False
+        else:
+            ai_cat = UNKNOWN_FALLBACK_CATEGORY
+            ai_sub = UNKNOWN_FALLBACK_SUBCATEGORY
+            ai_conf = 0.0
+            ai_fallback = True
+        nlp_ver = f"{settings.ai_nlp_model_version}:image_only"
 
     existing_cat = str(complaint.get("category") or "").strip()
     resolved_category = (
         existing_cat
         if existing_cat and existing_cat.lower() not in {"auto", "pending ai", "unspecified"}
-        else nlp_result.predicted_category
+        else ai_cat
     )
+    if ai_cat not in CIVIC_TAXONOMY and resolved_category == UNKNOWN_FALLBACK_CATEGORY:
+        ai_fallback = True
 
     # 2. Ward & Zone Identification from coordinates (never randomly assign a ward)
     ward_id = complaint.get("ward_id")
@@ -193,15 +264,21 @@ async def process_submitted_complaint(
             ward_code = ward_rows[0].get("ward_number")
             zone_code = (ward_rows[0].get("zones") or {}).get("zone_code")
 
-    # 3. Hybrid Risk & Severity Assessment
+    # 3. Hybrid Risk & Severity Assessment (combining text + image modalities when available)
     risk_service = RiskAssessmentService(settings)
+    risk_desc = desc_text if len(desc_text) >= 5 else "Image-only complaint submission without text description."
+    risk_title = title_text if len(title_text) >= 3 else "Visual civic issue report"
     risk_result = await risk_service.assess_risk(
         RiskAssessmentRequest(
-            title=str(complaint.get("title", "")),
-            description=str(complaint.get("description", "")),
+            title=risk_title,
+            description=risk_desc,
             nlp_category=resolved_category,
-            nlp_subcategory=nlp_result.predicted_subcategory,
-            text_confidence=nlp_result.confidence,
+            nlp_subcategory=ai_sub,
+            text_confidence=ai_conf if has_text else None,
+            image_category=img_category,
+            image_confidence=img_confidence,
+            visual_damage_indicators=img_indicators,
+            image_usable_count=img_usable,
             latitude=complaint.get("latitude"),
             longitude=complaint.get("longitude"),
             ward_code=ward_code,
@@ -210,6 +287,9 @@ async def process_submitted_complaint(
         )
     )
     resolved_severity = risk_result.db_severity
+    needs_manual_review = bool(
+        risk_result.review_recommended or ai_fallback or multimodal_conflict
+    )
 
     # 4. Automated Department & Local Officer Routing + SLA + Escalations
     routing_service = ComplaintRoutingService(settings)
@@ -218,7 +298,7 @@ async def process_submitted_complaint(
         complaint_id=complaint_id,
         complaint_number=str(complaint["complaint_number"]),
         category=resolved_category,
-        subcategory=complaint.get("subcategory") or nlp_result.predicted_subcategory,
+        subcategory=complaint.get("subcategory") or ai_sub,
         severity=resolved_severity,
         ward_id=ward_id,
         ward_code=ward_code,
@@ -234,102 +314,103 @@ async def process_submitted_complaint(
     duplicate_confidence: Optional[float] = None
     duplicate_review_status = "none"
 
-    try:
-        dup_service = DuplicateDetectionService(settings)
-        dup_res = await dup_service.check_duplicates(
-            DuplicateCheckPayload(
-                title=str(complaint.get("title", "")),
-                description=str(complaint.get("description", "")),
-                category=resolved_category,
-                subcategory=complaint.get("subcategory") or nlp_result.predicted_subcategory,
-                latitude=complaint.get("latitude"),
-                longitude=complaint.get("longitude"),
-                ward_id=ward_id,
-                exclude_complaint_id=complaint_id,
-            ),
-            client=client,
-        )
-        if dup_res.candidates:
-            top_dup = dup_res.candidates[0]
-            duplicate_parent_id = top_dup.complaint_id
-            duplicate_confidence = top_dup.similarity_score
-            if top_dup.match_level == "high":
-                duplicate_review_status = "confirmed_duplicate"
-                primary_rows = await client.select(
-                    "complaints",
-                    select_cols="id,supporting_reports_count,risk_score",
-                    filters={"id": f"eq.{duplicate_parent_id}"},
-                    limit=1,
-                )
-                if primary_rows:
-                    p = primary_rows[0]
-                    await client.update_rows(
+    if has_text:
+        try:
+            dup_service = DuplicateDetectionService(settings)
+            dup_res = await dup_service.check_duplicates(
+                DuplicateCheckPayload(
+                    title=title_text,
+                    description=desc_text,
+                    category=resolved_category,
+                    subcategory=complaint.get("subcategory") or ai_sub,
+                    latitude=complaint.get("latitude"),
+                    longitude=complaint.get("longitude"),
+                    ward_id=ward_id,
+                    exclude_complaint_id=complaint_id,
+                ),
+                client=client,
+            )
+            if dup_res.candidates:
+                top_dup = dup_res.candidates[0]
+                duplicate_parent_id = top_dup.complaint_id
+                duplicate_confidence = top_dup.similarity_score
+                if top_dup.match_level == "high":
+                    duplicate_review_status = "confirmed_duplicate"
+                    primary_rows = await client.select(
                         "complaints",
-                        {
-                            "supporting_reports_count": int(p.get("supporting_reports_count") or 0) + 1,
-                            "duplicate_review_status": "linked_primary",
-                            "risk_score": min(100.0, float(p.get("risk_score") or 0) + 5.0),
-                        },
+                        select_cols="id,supporting_reports_count,risk_score",
                         filters={"id": f"eq.{duplicate_parent_id}"},
-                    )
-                await client.insert_row(
-                    "complaint_merge_history",
-                    {
-                        "primary_complaint_id": duplicate_parent_id,
-                        "duplicate_complaint_id": complaint_id,
-                        "confidence_score": duplicate_confidence,
-                        "action": "linked_duplicate",
-                        "notes": f"Linked during automated triage ({', '.join(top_dup.reasons)}).",
-                    },
-                )
-            else:
-                duplicate_review_status = "suggested_review"
-                await client.insert_row(
-                    "complaint_merge_history",
-                    {
-                        "primary_complaint_id": duplicate_parent_id,
-                        "duplicate_complaint_id": complaint_id,
-                        "confidence_score": duplicate_confidence,
-                        "action": "suggested_for_review",
-                        "notes": f"Low-to-moderate duplicate match suggested for staff verification ({', '.join(top_dup.reasons)}).",
-                    },
-                )
-                if routing_result.officer_id:
-                    off_rows = await client.select(
-                        "officers",
-                        select_cols="user_id",
-                        filters={"id": f"eq.{routing_result.officer_id}"},
                         limit=1,
                     )
-                    if off_rows:
-                        await client.insert_row(
-                            "notifications",
+                    if primary_rows:
+                        p = primary_rows[0]
+                        await client.update_rows(
+                            "complaints",
                             {
-                                "user_id": off_rows[0]["user_id"],
-                                "complaint_id": complaint_id,
-                                "title": f"Potential Duplicate Suggestion: {complaint['complaint_number']}",
-                                "message": (
-                                    f"Matches {top_dup.complaint_number} at "
-                                    f"{int(round(top_dup.similarity_score * 100))}% similarity. Verify merge."
-                                ),
-                                "notification_type": "info",
-                                "is_read": False,
+                                "supporting_reports_count": int(p.get("supporting_reports_count") or 0) + 1,
+                                "duplicate_review_status": "linked_primary",
+                                "risk_score": min(100.0, float(p.get("risk_score") or 0) + 5.0),
                             },
+                            filters={"id": f"eq.{duplicate_parent_id}"},
                         )
-    except Exception:
-        pass
+                    await client.insert_row(
+                        "complaint_merge_history",
+                        {
+                            "primary_complaint_id": duplicate_parent_id,
+                            "duplicate_complaint_id": complaint_id,
+                            "confidence_score": duplicate_confidence,
+                            "action": "linked_duplicate",
+                            "notes": f"Linked during automated triage ({', '.join(top_dup.reasons)}).",
+                        },
+                    )
+                else:
+                    duplicate_review_status = "suggested_review"
+                    await client.insert_row(
+                        "complaint_merge_history",
+                        {
+                            "primary_complaint_id": duplicate_parent_id,
+                            "duplicate_complaint_id": complaint_id,
+                            "confidence_score": duplicate_confidence,
+                            "action": "suggested_for_review",
+                            "notes": f"Low-to-moderate duplicate match suggested for staff verification ({', '.join(top_dup.reasons)}).",
+                        },
+                    )
+                    if routing_result.officer_id:
+                        off_rows = await client.select(
+                            "officers",
+                            select_cols="user_id",
+                            filters={"id": f"eq.{routing_result.officer_id}"},
+                            limit=1,
+                        )
+                        if off_rows:
+                            await client.insert_row(
+                                "notifications",
+                                {
+                                    "user_id": off_rows[0]["user_id"],
+                                    "complaint_id": complaint_id,
+                                    "title": f"Potential Duplicate Suggestion: {complaint['complaint_number']}",
+                                    "message": (
+                                        f"Matches {top_dup.complaint_number} at "
+                                        f"{int(round(top_dup.similarity_score * 100))}% similarity. Verify merge."
+                                    ),
+                                    "notification_type": "info",
+                                    "is_read": False,
+                                },
+                            )
+        except Exception:
+            pass
 
     # 5. Update complaint securely via service role (preserving separate ai_severity & model version audit)
-    combined_model_version = f"{nlp_result.model_version}+{settings.ai_risk_model_version}"
+    combined_model_version = f"{nlp_ver}+{settings.ai_risk_model_version}"
     update_payload = {
         "category": resolved_category,
-        "subcategory": complaint.get("subcategory") or nlp_result.predicted_subcategory,
+        "subcategory": complaint.get("subcategory") or ai_sub,
         "severity": resolved_severity,
         "ai_severity": resolved_severity,
-        "ai_confidence": nlp_result.confidence,
+        "ai_confidence": ai_conf,
         "ai_model_version": combined_model_version,
         "risk_score": risk_result.risk_score,
-        "needs_human_review": risk_result.review_recommended,
+        "needs_human_review": needs_manual_review,
         "risk_assessment": risk_result.model_dump(),
         "ward_id": ward_id,
         "zone_id": zone_id,
@@ -358,12 +439,12 @@ async def process_submitted_complaint(
                 "complaint_id": complaint_id,
                 "model_version": combined_model_version,
                 "predicted_category": resolved_category,
-                "predicted_subcategory": complaint.get("subcategory") or nlp_result.predicted_subcategory,
+                "predicted_subcategory": complaint.get("subcategory") or ai_sub,
                 "predicted_severity": resolved_severity,
-                "confidence": nlp_result.confidence,
+                "confidence": ai_conf,
                 "risk_score": risk_result.risk_score,
-                "fallback_used": nlp_result.fallback_used,
-                "needs_human_review": risk_result.review_recommended,
+                "fallback_used": ai_fallback,
+                "needs_human_review": needs_manual_review,
             },
         )
     except Exception:
@@ -403,7 +484,12 @@ async def process_submitted_complaint(
         status=final_status,
         category=resolved_category,
         severity=resolved_severity,
-        ai_confidence=nlp_result.confidence,
+        ai_confidence=ai_conf,
+        text_predicted_category=text_pred_category,
+        text_confidence=text_pred_confidence,
+        image_predicted_category=img_category,
+        image_confidence=round(float(img_confidence), 4) if img_confidence is not None else None,
+        needs_human_review=needs_manual_review,
         ward_code=ward_code,
         zone_code=zone_code,
         assigned_department_code=routing_result.department_code,

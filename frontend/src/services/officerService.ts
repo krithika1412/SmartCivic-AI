@@ -205,27 +205,82 @@ export const officerService = {
       remarks: historyRemark,
     });
 
+    let departmentLabel = 'Responsible Department';
+    if (params.nextStatus === 'resolved' && params.complaint.assigned_department_id) {
+      try {
+        const { data: deptRow } = await supabase
+          .from('departments')
+          .select('department_name, department_code')
+          .eq('id', params.complaint.assigned_department_id)
+          .maybeSingle();
+        if (deptRow?.department_name) {
+          departmentLabel = deptRow.department_code
+            ? `${deptRow.department_name} (${deptRow.department_code})`
+            : deptRow.department_name;
+        }
+      } catch {
+        // Non-blocking fallback
+      }
+    }
+
+    const resolvedDateStr = new Date(nowIso).toLocaleString('en-IN', {
+      dateStyle: 'medium',
+      timeStyle: 'short',
+    });
+
     const statusTitle =
       params.nextStatus === 'accepted'
         ? `Officer Accepted: ${params.complaint.complaint_number}`
         : params.nextStatus === 'in_progress'
           ? `Work Started: ${params.complaint.complaint_number}`
           : params.nextStatus === 'resolved'
-            ? `Complaint Resolved: ${params.complaint.complaint_number}`
+            ? `Your Complaint Has Been Resolved! (${params.complaint.complaint_number})`
             : `Complaint ${params.complaint.complaint_number} ${params.nextStatus.replace('_', ' ')}`;
 
-    const notificationsToInsert = [
-      {
+    const statusMessage =
+      params.nextStatus === 'resolved'
+        ? `Your complaint ${params.complaint.complaint_number} (${params.complaint.category}) has been marked as resolved by ${departmentLabel} on ${resolvedDateStr}. Remarks: ${historyRemark}. Please review the resolution details and provide your feedback.`
+        : historyRemark;
+
+    let shouldInsertResolutionNotif = true;
+    if (params.nextStatus === 'resolved') {
+      try {
+        const { data: existingRes } = await supabase
+          .from('notifications')
+          .select('id, created_at')
+          .eq('complaint_id', params.complaint.id)
+          .eq('notification_type', 'resolution')
+          .order('created_at', { ascending: false })
+          .limit(1);
+        const latestNotifTs = existingRes?.[0]?.created_at
+          ? new Date(existingRes[0].created_at as string).getTime()
+          : 0;
+        const complaintUpdatedTs = new Date(params.complaint.updated_at).getTime();
+        // Prevent duplicate notification if status update to 'resolved' is retried without a reopen cycle
+        if (
+          latestNotifTs > 0 &&
+          (params.complaint.status === 'resolved' || latestNotifTs >= complaintUpdatedTs)
+        ) {
+          shouldInsertResolutionNotif = false;
+        }
+      } catch {
+        shouldInsertResolutionNotif = true;
+      }
+    }
+
+    const notificationsToInsert: Array<Record<string, unknown>> = [];
+    if (params.nextStatus !== 'resolved' || shouldInsertResolutionNotif) {
+      notificationsToInsert.push({
         user_id: params.complaint.citizen_id,
         complaint_id: params.complaint.id,
         title: statusTitle,
-        message: historyRemark,
+        message: statusMessage,
         notification_type: params.nextStatus === 'resolved' ? 'resolution' : 'status_update',
         is_read: false,
-      },
-    ];
+      });
+    }
 
-    if (params.nextStatus === 'resolved') {
+    if (params.nextStatus === 'resolved' && shouldInsertResolutionNotif) {
       notificationsToInsert.push({
         user_id: params.complaint.citizen_id,
         complaint_id: params.complaint.id,
@@ -236,7 +291,9 @@ export const officerService = {
       });
     }
 
-    await supabase.from('notifications').insert(notificationsToInsert);
+    if (notificationsToInsert.length > 0) {
+      await supabase.from('notifications').insert(notificationsToInsert);
+    }
 
     return { data: updated as Complaint, error: null };
   },

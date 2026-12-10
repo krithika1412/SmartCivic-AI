@@ -4,11 +4,17 @@ from typing import List, Optional
 import numpy as np
 
 CIVIC_IMAGE_CATEGORIES: List[str] = [
+    "Road potholes",
+    "Road cracks and damaged pavement",
+    "Garbage accumulation",
+    "Overflowing waste bins",
+    "Drainage blockage",
+    "Water leakage",
+    "Broken streetlights",
+    "Fallen trees",
+    "Damaged public infrastructure",
     "Pothole and road surface damage",
     "Flooding and water accumulation",
-    "Garbage accumulation",
-    "Damaged public infrastructure",
-    "Fallen trees or obstructions",
     "Broken streetlights or visible infrastructure damage",
     "Open drainage or exposed hazards",
 ]

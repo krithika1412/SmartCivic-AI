@@ -143,6 +143,15 @@ class DuplicateCheckResponse(BaseModel):
     message: str
 
 
+class ProcessComplaintPayload(BaseModel):
+    """Optional multi-modal CV evidence passed by client after uploading images."""
+
+    image_category: Optional[str] = Field(default=None, max_length=120)
+    image_confidence: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    visible_damage_indicators: list[str] = Field(default_factory=list, max_length=12)
+    image_usable_count: int = Field(default=0, ge=0, le=20)
+
+
 class ComplaintProcessResponse(BaseModel):
     """Result from automated server-side complaint triage, ward mapping, and routing."""
 
@@ -152,6 +161,11 @@ class ComplaintProcessResponse(BaseModel):
     category: str
     severity: str
     ai_confidence: Optional[float] = None
+    text_predicted_category: Optional[str] = None
+    text_confidence: Optional[float] = None
+    image_predicted_category: Optional[str] = None
+    image_confidence: Optional[float] = None
+    needs_human_review: bool = False
     ward_code: Optional[str] = None
     zone_code: Optional[str] = None
     assigned_department_code: Optional[str] = None

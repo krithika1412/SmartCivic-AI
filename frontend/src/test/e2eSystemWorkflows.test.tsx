@@ -205,7 +205,7 @@ describe('Prompt 20 — Complete E2E System Workflows', () => {
     expect(await screen.findByText('wire.png')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /Continue to Location/i }));
 
-    fireEvent.click(await screen.findByRole('button', { name: /Use Current GPS/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /Use My Current Location/i }));
     await waitFor(() => {
       expect(screen.getByDisplayValue('MG Road Junction')).toBeInTheDocument();
     });

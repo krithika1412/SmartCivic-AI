@@ -1,5 +1,6 @@
 from functools import lru_cache
 from typing import List
+from urllib.parse import urlsplit
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -11,8 +12,12 @@ class Settings(BaseSettings):
     host: str = "0.0.0.0"
     port: int = 8000
     allowed_origins: str = ""
-    cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
+    allowed_origin_regex: str = ""
+    cors_origins: str = (
+        "http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000,http://127.0.0.1:3000"
+    )
     model_path: str = ""
+    cv_model_path: str = ""
 
     supabase_url: str = ""
     supabase_service_role_key: str = ""
@@ -47,8 +52,21 @@ class Settings(BaseSettings):
 
     @property
     def cors_origin_list(self) -> List[str]:
-        raw = self.allowed_origins.strip() or self.cors_origins
-        return [origin.strip() for origin in raw.split(",") if origin.strip()]
+        raw = self.allowed_origins.strip().strip("'\"") or self.cors_origins
+        normalized: List[str] = []
+        for entry in raw.split(","):
+            item = entry.strip().strip("'\"").rstrip("/")
+            if not item:
+                continue
+            if item == "*":
+                normalized.append(item)
+                continue
+            parsed = urlsplit(item if "://" in item else f"https://{item}")
+            if parsed.scheme and parsed.netloc:
+                normalized.append(f"{parsed.scheme}://{parsed.netloc}")
+            else:
+                normalized.append(item)
+        return normalized
 
 
 @lru_cache

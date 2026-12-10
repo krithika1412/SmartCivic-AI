@@ -1,0 +1,608 @@
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { toast } from 'sonner';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { Session, User } from '@supabase/supabase-js';
+import { TopNav } from '@/components/layout/TopNav';
+import { AuthContext, type AuthContextValue } from '@/contexts/AuthContext';
+import {
+  formatAiConnectionError,
+  getAiConnectionDiagnostics,
+  normalizeAiBaseUrl,
+} from '@/lib/api';
+import { reverseGeocode } from '@/lib/geocoding';
+import { ComplaintDetailPage } from '@/pages/citizen/ComplaintDetailPage';
+import { MyComplaintsPage } from '@/pages/citizen/MyComplaintsPage';
+import { SubmitComplaintPage } from '@/pages/citizen/SubmitComplaintPage';
+import { aiAnalysisService } from '@/services/aiAnalysisService';
+import { complaintService } from '@/services/complaintService';
+import { duplicateService } from '@/services/duplicateService';
+import { locationService } from '@/services/locationService';
+import { notificationService } from '@/services/notificationService';
+import { routingService } from '@/services/routingService';
+import { wardService } from '@/services/wardService';
+import type { Complaint, NotificationItem, UserProfile, UserRole } from '@/types';
+
+vi.mock('@/components/maps/CivicLocationMap', () => ({
+  CivicLocationMap: ({
+    onLocationSelect,
+  }: {
+    onLocationSelect?: (lat: number, lng: number) => void;
+  }) => (
+    <div data-testid="mock-civic-map">
+      <button type="button" onClick={() => onLocationSelect?.(12.9716, 77.5946)}>
+        Select Map Point
+      </button>
+    </div>
+  ),
+}));
+
+function makeAuth(role: UserRole = 'citizen'): AuthContextValue {
+  const userId = `user-${role}-1`;
+  const profile: UserProfile = {
+    id: userId,
+    full_name: `Test ${role}`,
+    email: `${role}@smartcivic.gov`,
+    role,
+    officer: null,
+  };
+  return {
+    session: { access_token: 'jwt-test-token', user: { id: userId } as User } as Session,
+    user: { id: userId } as User,
+    profile,
+    isLoading: false,
+    isConfigured: true,
+    authError: null,
+    isPasswordRecovery: false,
+    sessionExpiredMessage: null,
+    clearSessionExpiredMessage: vi.fn(),
+    signIn: vi.fn(),
+    signUp: vi.fn(),
+    signOut: vi.fn(),
+    refreshProfile: vi.fn(),
+  };
+}
+
+describe('Complaint workflow bug fixes & enhancements', () => {
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it('formats AI connection failures with actionable diagnostics instead of bare "Failed to fetch"', () => {
+    const netMsg = formatAiConnectionError(new TypeError('Failed to fetch'));
+    expect(netMsg).toContain('Cannot reach SmartCivic AI backend');
+    expect(netMsg).not.toBe('Failed to fetch');
+
+    const abortErr = new DOMException('Aborted', 'AbortError');
+    const timeoutMsg = formatAiConnectionError(abortErr);
+    expect(timeoutMsg).toContain('timed out');
+
+    expect(normalizeAiBaseUrl('https://smartcivic-ai-hlf5.onrender.com/')).toBe(
+      'https://smartcivic-ai-hlf5.onrender.com',
+    );
+    expect(normalizeAiBaseUrl('smartcivic-ai-hlf5.onrender.com/health')).toBe(
+      'https://smartcivic-ai-hlf5.onrender.com',
+    );
+    expect(normalizeAiBaseUrl('')).toBe('http://localhost:8000');
+
+    const diag = getAiConnectionDiagnostics();
+    expect(diag.endpoints.analyzeText).toMatch(/\/analyze-text$/);
+    expect(diag.endpoints.analyzeImage).toMatch(/\/analyze-image$/);
+    expect(diag.endpoints.health).toMatch(/\/health$/);
+  });
+
+  it('extracts structured street, area, city, district, and state from Nominatim reverseGeocode', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        display_name: 'Church Street, Shanthala Nagar, Bengaluru, Bengaluru Urban, Karnataka, 560001, India',
+        address: {
+          road: 'Church Street',
+          suburb: 'Shanthala Nagar',
+          city: 'Bengaluru',
+          state_district: 'Bengaluru Urban',
+          state: 'Karnataka',
+        },
+      }),
+    } as Response);
+
+    const result = await reverseGeocode(12.9752, 77.6046);
+    expect(result.street).toBe('Church Street');
+    expect(result.area).toBe('Shanthala Nagar');
+    expect(result.city).toBe('Bengaluru');
+    expect(result.district).toBe('Bengaluru Urban');
+    expect(result.state).toBe('Karnataka');
+    expect(result.address).toContain('Church Street');
+  });
+
+  it('supports image-only complaint submission without description and sends image evidence to AI triage', async () => {
+    vi.spyOn(complaintService, 'listCategories').mockResolvedValue({ data: [], error: null });
+    vi.spyOn(wardService, 'listZones').mockResolvedValue({ data: [], error: null });
+    vi.spyOn(wardService, 'listWards').mockResolvedValue({ data: [], error: null });
+    vi.spyOn(duplicateService, 'checkDuplicates').mockResolvedValue({
+      data: {
+        status: 'clear',
+        has_potential_duplicates: false,
+        potential_duplicates: [],
+        candidates: [],
+        similarity_threshold: 0.72,
+        suggestion_threshold: 0.5,
+        max_distance_meters: 250,
+        message: 'Clear',
+      },
+      error: null,
+    });
+    vi.spyOn(locationService, 'reverseGeocode').mockResolvedValue({
+      address: 'Church Street, Bengaluru',
+      street: 'Church Street',
+      area: 'Shanthala Nagar',
+      city: 'Bengaluru',
+      district: 'Bengaluru Urban',
+      state: 'Karnataka',
+    });
+    vi.spyOn(locationService, 'resolveWardAndZone').mockResolvedValue({
+      verified: false,
+      wardId: null,
+      wardCode: null,
+      wardName: null,
+      zoneId: null,
+      zoneCode: null,
+      zoneName: null,
+      confidence: 0,
+      requiresStaffVerification: true,
+      status: 'unverified_no_boundaries',
+      message: 'No ward boundary polygons uploaded yet.',
+    });
+
+    const analyzeImagesSpy = vi.spyOn(aiAnalysisService, 'analyzeImages').mockResolvedValue({
+      data: {
+        total_images: 1,
+        usable_images: 1,
+        predicted_image_category: 'Pothole and road surface damage',
+        confidence: 0.91,
+        image_confidence: 0.91,
+        visible_damage_indicators: ['pothole', 'broken_asphalt'],
+        image_analysis_summary: 'Road crater visible.',
+        model_type: 'cv_mobilenet_v1',
+        model_loaded: true,
+        fallback_used: false,
+        results: [],
+      } as unknown as Awaited<ReturnType<typeof aiAnalysisService.analyzeImages>>['data'],
+      error: null,
+    });
+
+    const createSpy = vi.spyOn(complaintService, 'createComplaint').mockResolvedValue({
+      data: {
+        id: 'cmp-img-1',
+        complaint_number: 'SC-2026-9955',
+        citizen_id: 'user-citizen-1',
+        title: 'Civic Issue Report (Visual Evidence)',
+        description: '',
+        category: 'Pending AI',
+        subcategory: null,
+        severity: 'Medium',
+        status: 'submitted',
+        assigned_department_id: null,
+        assigned_officer_id: null,
+        ward_id: null,
+        zone_id: null,
+        latitude: 12.9716,
+        longitude: 77.5946,
+        address: 'Church Street, Bengaluru',
+        ai_severity: null,
+        ai_confidence: null,
+        risk_score: 0.5,
+        due_at: null,
+        created_at: '2026-12-03T10:00:00Z',
+        updated_at: '2026-12-03T10:00:00Z',
+      },
+      error: null,
+    });
+
+    vi.spyOn(complaintService, 'uploadComplaintImage').mockResolvedValue({
+      data: {
+        id: 'media-1',
+        complaint_id: 'cmp-img-1',
+        file_path: 'user-citizen-1/cmp-img-1/pothole.jpg',
+        media_type: 'image',
+        uploaded_at: '2026-12-03T10:00:00Z',
+      },
+      error: null,
+    });
+
+    const processSpy = vi
+      .spyOn(complaintService, 'processComplaintPipeline')
+      .mockResolvedValue({
+        data: {
+          complaint_id: 'cmp-img-1',
+          complaint_number: 'SC-2026-9955',
+          status: 'assigned',
+          category: 'Roads and potholes',
+          severity: 'High',
+          ai_confidence: 0.91,
+          ward_code: null,
+          zone_code: null,
+          assigned_department_code: 'DEPT-ROADS',
+          assigned_department_name: 'Roads & Bridges',
+          due_at: '2026-12-04T10:00:00Z',
+          message: 'Processed.',
+        },
+        error: null,
+      });
+
+    const { container } = render(
+      <AuthContext.Provider value={makeAuth('citizen')}>
+        <MemoryRouter>
+          <SubmitComplaintPage />
+        </MemoryRouter>
+      </AuthContext.Provider>,
+    );
+
+    // Submitting step 1 completely empty fails validation & stays on Step 1
+    const toastErrorSpy = vi.spyOn(toast, 'error');
+    fireEvent.click(screen.getByRole('button', { name: /Continue to Location/i }));
+    await waitFor(() => {
+      expect(toastErrorSpy).toHaveBeenCalledWith(
+        expect.stringMatching(/description .* upload at least one photo/i),
+      );
+    });
+    expect(screen.getByText('Step 1: Complaint Details')).toBeInTheDocument();
+
+    // Upload image only (no text description)
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+    const imgFile = new File(['bytes'], 'pothole.jpg', { type: 'image/jpeg' });
+    fireEvent.change(fileInput, { target: { files: [imgFile] } });
+    expect(await screen.findByText('pothole.jpg')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Continue to Location/i }));
+    expect(await screen.findByRole('button', { name: /Use My Current Location/i })).toBeInTheDocument();
+
+    // Select map pin -> triggers unverified boundary state message
+    fireEvent.click(screen.getByRole('button', { name: /Select Map Point/i }));
+    expect(
+      await screen.findByText(/Ward identification pending/i),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Review Complaint/i }));
+    expect(await screen.findByText(/Image-only submission/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /^Submit Complaint$/i }));
+
+    await waitFor(() => {
+      expect(analyzeImagesSpy).toHaveBeenCalled();
+      expect(createSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          description: '',
+        }),
+      );
+      expect(processSpy).toHaveBeenCalledWith(
+        'cmp-img-1',
+        'jwt-test-token',
+        expect.objectContaining({
+          image_category: 'Pothole and road surface damage',
+          image_confidence: 0.91,
+          image_usable_count: 1,
+        }),
+      );
+    });
+  });
+
+  it('renders Complaint History cards with ward/department metadata, latest/oldest sort, and pagination', async () => {
+    const complaints: Complaint[] = Array.from({ length: 12 }, (_, idx) => ({
+      id: `cmp-${idx + 1}`,
+      complaint_number: `SC-2026-${String(idx + 1).padStart(5, '0')}`,
+      citizen_id: 'user-citizen-1',
+      title: `Issue Ticket ${idx + 1}`,
+      description: 'Details',
+      category: 'Roads and potholes',
+      subcategory: 'Deep pothole',
+      severity: 'High',
+      status: idx === 0 ? 'resolved' : 'submitted',
+      assigned_department_id: idx === 0 ? 'dept-roads' : null,
+      assigned_officer_id: null,
+      ward_id: 'ward-1',
+      zone_id: 'zone-1',
+      latitude: 12.97,
+      longitude: 77.59,
+      address: 'Market Road',
+      ai_severity: 'High',
+      ai_confidence: 0.85,
+      risk_score: 0.72,
+      due_at: null,
+      created_at: `2026-12-${String(idx + 1).padStart(2, '0')}T10:00:00Z`,
+      updated_at: `2026-12-${String(idx + 1).padStart(2, '0')}T10:00:00Z`,
+    }));
+
+    vi.spyOn(complaintService, 'listMyComplaints').mockResolvedValue({
+      data: complaints,
+      error: null,
+    });
+    vi.spyOn(complaintService, 'listCategories').mockResolvedValue({ data: [], error: null });
+    vi.spyOn(complaintService, 'listCitizenMediaThumbnails').mockResolvedValue({});
+    vi.spyOn(routingService, 'listDepartments').mockResolvedValue({
+      data: [
+        {
+          id: 'dept-roads',
+          department_name: 'Roads & Bridges',
+          department_code: 'DEPT-ROADS',
+          description: null,
+          main_department_id: null,
+          contact_email: 'roads@smartcivic.gov',
+          is_active: true,
+        },
+      ],
+      error: null,
+    });
+    vi.spyOn(wardService, 'listWards').mockResolvedValue({
+      data: [
+        {
+          id: 'ward-1',
+          ward_number: 'W-01',
+          ward_name: 'Central Ward',
+          zone_id: 'zone-1',
+          is_active: true,
+        },
+      ],
+      error: null,
+    });
+    vi.spyOn(wardService, 'listZones').mockResolvedValue({
+      data: [{ id: 'zone-1', zone_name: 'Central Zone', zone_code: 'ZN-C' }],
+      error: null,
+    });
+
+    render(
+      <AuthContext.Provider value={makeAuth('citizen')}>
+        <MemoryRouter>
+          <MyComplaintsPage />
+        </MemoryRouter>
+      </AuthContext.Provider>,
+    );
+
+    expect(await screen.findByText('SC-2026-00012')).toBeInTheDocument();
+    expect(screen.getByText(/Page 1 of 2/i)).toBeInTheDocument();
+    expect(screen.getAllByText(/Ward W-01 \(Central Ward\)/i).length).toBeGreaterThan(0);
+
+    // Switch to page 2 -> shows oldest items
+    fireEvent.click(screen.getByRole('button', { name: /Next/i }));
+    expect(await screen.findByText('SC-2026-00001')).toBeInTheDocument();
+    expect(screen.getByText(/Roads & Bridges \(DEPT-ROADS\)/i)).toBeInTheDocument();
+
+    // Switch sort order to Oldest First
+    fireEvent.change(screen.getByLabelText('Sort complaints'), {
+      target: { value: 'oldest' },
+    });
+    expect(await screen.findByText('SC-2026-00001')).toBeInTheDocument();
+  });
+
+  it('renders 8-stage ComplaintDetailPage timeline, assignment metadata, and Awaiting Department Assignment fallback', async () => {
+    vi.spyOn(complaintService, 'getComplaintDetail').mockResolvedValue({
+      data: {
+        complaint: {
+          id: 'cmp-detail-1',
+          complaint_number: 'SC-2026-05555',
+          citizen_id: 'user-citizen-1',
+          title: 'Broken street drain cover',
+          description: 'Open drain near school gate.',
+          category: 'Drainage and sewage',
+          subcategory: 'Open manhole',
+          severity: 'High',
+          status: 'in_progress',
+          assigned_department_id: null,
+          assigned_officer_id: 'off-1',
+          assigned_at: '2026-12-03T09:00:00Z',
+          ward_id: null,
+          zone_id: null,
+          latitude: 12.9716,
+          longitude: 77.5946,
+          address: 'School Road, Ward 3',
+          ai_severity: 'High',
+          ai_confidence: 0.89,
+          risk_score: 0.81,
+          due_at: '2026-12-04T09:00:00Z',
+          created_at: '2026-12-03T08:00:00Z',
+          updated_at: '2026-12-03T09:30:00Z',
+        },
+        department: null,
+        ward: null,
+        zone: null,
+        assignedOfficerLabel: 'R. Kumar (Drainage Inspector)',
+        supervisorLabel: 'M. Nair',
+        history: [
+          {
+            id: 'h-1',
+            complaint_id: 'cmp-detail-1',
+            changed_by: 'off-1',
+            old_status: 'assigned',
+            new_status: 'in_progress',
+            remarks: 'Crew dispatched with replacement slab.',
+            created_at: '2026-12-03T09:30:00Z',
+          },
+        ],
+        media: [],
+        reports: [],
+        feedback: [],
+      },
+      error: null,
+    });
+
+    render(
+      <AuthContext.Provider value={makeAuth('citizen')}>
+        <MemoryRouter initialEntries={['/citizen/complaints/cmp-detail-1']}>
+          <Routes>
+            <Route path="/citizen/complaints/:id" element={<ComplaintDetailPage />} />
+          </Routes>
+        </MemoryRouter>
+      </AuthContext.Provider>,
+    );
+
+    expect(await screen.findByText('Awaiting Department Assignment')).toBeInTheDocument();
+    expect(screen.getByText('R. Kumar (Drainage Inspector)')).toBeInTheDocument();
+    expect(screen.getByText(/Supervisor: M. Nair/i)).toBeInTheDocument();
+    expect(screen.getByText('89%')).toBeInTheDocument();
+    expect(screen.getByText('0.81 / 1.00')).toBeInTheDocument();
+    expect(screen.getByText(/1\. Submitted/i)).toBeInTheDocument();
+    expect(screen.getByText(/8\. Closed/i)).toBeInTheDocument();
+    expect(screen.getByText('Crew dispatched with replacement slab.')).toBeInTheDocument();
+  });
+
+  it('marks notification as read and navigates to complaint details when clicked in TopNav', async () => {
+    const notifications: NotificationItem[] = [
+      {
+        id: 'notif-1',
+        user_id: 'user-citizen-1',
+        complaint_id: 'cmp-resolved-7',
+        title: 'Your Complaint Has Been Resolved! (SC-2026-00077)',
+        message: 'Resolved by Roads & Bridges.',
+        notification_type: 'status_update',
+        is_read: false,
+        created_at: '2026-12-03T11:00:00Z',
+      },
+    ];
+
+    vi.spyOn(notificationService, 'listForUser').mockResolvedValue({
+      data: notifications,
+      error: null,
+    });
+    vi.spyOn(notificationService, 'subscribeToUserNotifications').mockReturnValue(vi.fn());
+    const markReadSpy = vi
+      .spyOn(notificationService, 'markAsRead')
+      .mockResolvedValue({ data: null, error: null });
+
+    render(
+      <AuthContext.Provider value={makeAuth('citizen')}>
+        <MemoryRouter initialEntries={['/citizen']}>
+          <TopNav onMenuToggle={vi.fn()} />
+          <Routes>
+            <Route path="/citizen" element={<div>Home View</div>} />
+            <Route
+              path="/citizen/complaints/:id"
+              element={<div>Complaint Detail Target Route</div>}
+            />
+          </Routes>
+        </MemoryRouter>
+      </AuthContext.Provider>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Toggle notifications/i }));
+    const itemBtn = await screen.findByText(/Your Complaint Has Been Resolved!/i);
+    fireEvent.click(itemBtn);
+
+    await waitFor(() => {
+      expect(markReadSpy).toHaveBeenCalledWith('notif-1');
+      expect(screen.getByText('Complaint Detail Target Route')).toBeInTheDocument();
+    });
+  });
+
+  it('handles GPS permission denial, reverse geocoding failure, and outside-boundary reset cleanly in Option A/B location flow', async () => {
+    vi.spyOn(complaintService, 'listCategories').mockResolvedValue({ data: [], error: null });
+    vi.spyOn(wardService, 'listZones').mockResolvedValue({
+      data: [{ id: 'z-1', zone_name: 'Central Civic Zone', zone_code: 'ZN-C' }],
+      error: null,
+    });
+    vi.spyOn(wardService, 'listWards').mockResolvedValue({
+      data: [
+        {
+          id: 'w-1',
+          ward_number: 'W-01',
+          ward_name: 'Civic Center Ward',
+          zone_id: 'z-1',
+          is_active: true,
+        },
+      ],
+      error: null,
+    });
+    vi.spyOn(duplicateService, 'checkDuplicates').mockResolvedValue({
+      data: {
+        status: 'clear',
+        has_potential_duplicates: false,
+        potential_duplicates: [],
+        candidates: [],
+        similarity_threshold: 0.72,
+        suggestion_threshold: 0.5,
+        max_distance_meters: 250,
+        message: 'Clear',
+      },
+      error: null,
+    });
+
+    vi.spyOn(locationService, 'captureBrowserLocation').mockResolvedValue({
+      latitude: null,
+      longitude: null,
+      permissionDenied: true,
+      error:
+        'Location permission was denied. You can search an address, drop a map pin, or select your ward manually.',
+    });
+    vi.spyOn(locationService, 'searchAddress').mockResolvedValue([
+      {
+        displayName: 'Remote Highway Outside City',
+        latitude: 13.5,
+        longitude: 78.2,
+        city: null,
+      },
+    ]);
+    vi.spyOn(locationService, 'reverseGeocode').mockResolvedValue({
+      address: null,
+      city: null,
+    });
+    vi.spyOn(locationService, 'resolveWardAndZone')
+      .mockResolvedValueOnce({
+        verified: false,
+        wardId: null,
+        wardCode: null,
+        wardName: null,
+        zoneId: null,
+        zoneCode: null,
+        zoneName: null,
+        confidence: 0,
+        requiresStaffVerification: true,
+        status: 'unverified_outside_boundaries',
+        message: 'Coordinates fall outside supported municipal ward boundaries.',
+      });
+
+    render(
+      <AuthContext.Provider value={makeAuth('citizen')}>
+        <MemoryRouter>
+          <SubmitComplaintPage />
+        </MemoryRouter>
+      </AuthContext.Provider>,
+    );
+
+    fireEvent.change(screen.getByLabelText('Complaint Title'), {
+      target: { value: 'Blocked roadside culvert' },
+    });
+    fireEvent.change(screen.getByLabelText('Detailed Description'), {
+      target: { value: 'Water cannot drain near outer ring highway bridge.' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Continue to Location/i }));
+
+    expect(await screen.findByText(/Option A: Use Live Location/i)).toBeInTheDocument();
+    expect(screen.getByText(/Option B: Select Location Manually/i)).toBeInTheDocument();
+
+    // Option A GPS denied keeps manual selection available
+    fireEvent.click(screen.getByRole('button', { name: /Use My Current Location/i }));
+    expect(await screen.findByText(/Location permission was denied/i)).toBeInTheDocument();
+
+    // Option B search + pick coordinate -> reverse geocode empty & outside boundaries
+    fireEvent.change(screen.getByLabelText('Search Address or Landmark'), {
+      target: { value: 'Remote Highway' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /^Search$/i }));
+    const hitBtn = await screen.findByText('Remote Highway Outside City');
+    fireEvent.click(hitBtn);
+
+    expect(
+      await screen.findByText(/Reverse geocoding could not resolve a street address/i),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/Location Unverified — Manual Ward Selection \/ Staff Verification/i),
+    ).toBeInTheDocument();
+
+    // Manual address fallback lets user proceed cleanly with pinned coordinates
+    fireEvent.change(screen.getByLabelText('Street Address / Landmark'), {
+      target: { value: 'Outer Ring Highway KM 14' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Review Complaint/i }));
+    expect(await screen.findByText('Step 3: Review Before Submission')).toBeInTheDocument();
+  });
+});

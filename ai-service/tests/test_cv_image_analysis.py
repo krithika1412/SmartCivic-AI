@@ -6,7 +6,14 @@ import numpy as np
 from fastapi.testclient import TestClient
 
 from app.cv.base import BaseImageClassifier, ImagePrediction, VisualFeatures
-from app.cv.model_loader import set_image_classifier
+from app.cv.feature_extractor import extract_visual_features
+from app.cv.model_loader import (
+    DEFAULT_CV_ONNX_PATH,
+    FallbackUncertainImageClassifier,
+    OnnxCnnImageClassifier,
+    preprocess_bgr_for_cnn,
+    set_image_classifier,
+)
 from app.main import app
 
 
@@ -88,6 +95,7 @@ class CvImageAnalysisTests(unittest.TestCase):
             self.assertEqual(resp.status_code, 413)
 
     def test_resizes_image_detects_quality_and_returns_honest_uncertain_fallback(self) -> None:
+        set_image_classifier(FallbackUncertainImageClassifier())
         sharp_bytes = encode_png(make_sharp_textured_image(1280, 960))
         dark_blur_bytes = encode_png(make_dark_blurred_image(320, 240))
 
@@ -118,6 +126,61 @@ class CvImageAnalysisTests(unittest.TestCase):
 
         self.assertTrue(blur_res["quality_metrics"]["is_blurred"])
         self.assertTrue(blur_res["quality_metrics"]["is_too_dark"])
+
+    def test_onnx_mobilenetv3_loading_preprocessing_quality_gate_and_api_response(self) -> None:
+        self.assertTrue(DEFAULT_CV_ONNX_PATH.exists(), "civic_image_model.onnx artifact missing")
+        clf = OnnxCnnImageClassifier(DEFAULT_CV_ONNX_PATH)
+        clf.load()
+        self.assertTrue(clf.is_model_loaded)
+        self.assertEqual(
+            set(clf.classes),
+            {
+                "Garbage accumulation",
+                "Overflowing waste bins",
+                "Road cracks and damaged pavement",
+                "Road potholes",
+            },
+        )
+
+        sharp_img = make_sharp_textured_image(800, 600)
+        tensor = preprocess_bgr_for_cnn(sharp_img, input_size=224)
+        self.assertEqual(tensor.shape, (1, 3, 224, 224))
+        self.assertEqual(str(tensor.dtype), "float32")
+
+        # Quality gate blocks blurred/dark frame before trusting CNN logits
+        dark_blur = make_dark_blurred_image(320, 240)
+        blur_feats = extract_visual_features(dark_blur, (320, 240))
+        blur_pred = clf.predict(dark_blur, blur_feats)
+        self.assertEqual(blur_pred.predicted_image_category, "Uncertain")
+        self.assertTrue(blur_pred.fallback_used)
+        self.assertIsNone(blur_pred.image_confidence)
+
+        # Low-confidence / near-tie logits trigger honest Uncertain handling
+        class LowConfSession:
+            def get_inputs(self):
+                return [type("Inp", (), {"name": "input"})()]
+
+            def run(self, _outputs, _feeds):
+                return [np.array([[0.12, 0.10, 0.08, 0.05]], dtype=np.float32)]
+
+        clf._session = LowConfSession()
+        sharp_feats = extract_visual_features(sharp_img, (800, 600))
+        low_pred = clf.predict(sharp_img, sharp_feats)
+        self.assertEqual(low_pred.predicted_image_category, "Uncertain")
+        self.assertTrue(low_pred.fallback_used)
+        self.assertIsNotNone(low_pred.uncertainty_reason)
+
+        # End-to-end API response using real default loaded ONNX classifier
+        set_image_classifier(None)
+        resp = self.client.post(
+            "/analyze-image",
+            files=[("files", ("street.png", encode_png(sharp_img), "image/png"))],
+        )
+        self.assertEqual(resp.status_code, 200)
+        api_body = resp.json()
+        self.assertEqual(api_body["total_images"], 1)
+        self.assertTrue(api_body["model_loaded"])
+        self.assertEqual(api_body["model_type"], "mobilenet_v3_small_onnx_transfer")
 
     def test_replaceable_trained_cv_model_provides_confidence_when_loaded(self) -> None:
         set_image_classifier(StubTrainedCvClassifier())

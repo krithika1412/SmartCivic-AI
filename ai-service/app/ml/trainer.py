@@ -1,14 +1,23 @@
 import json
 from pathlib import Path
+import re
 from typing import Any, Dict, List
 
 import joblib
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.linear_model import LogisticRegression
-from sklearn.pipeline import Pipeline
+from sklearn.pipeline import FeatureUnion, Pipeline
 
 DEFAULT_DATASET_PATH = Path(__file__).resolve().parent / "data" / "civic_complaints_dataset.json"
 DEFAULT_ARTIFACT_PATH = Path(__file__).resolve().parent / "artifacts" / "civic_tfidf_model.joblib"
+
+
+def normalize_complaint_text(text: str) -> str:
+    """Normalize punctuation, spacing, and elongated typo characters cleanly for TF-IDF."""
+    lowered = (text or "").lower()
+    collapsed = re.sub(r"(.)\1{2,}", r"\1\1", lowered)
+    cleaned = re.sub(r"[^a-z0-9\s\-']", " ", collapsed)
+    return re.sub(r"\s+", " ", cleaned).strip()
 
 
 def load_training_dataset(dataset_path: Path = DEFAULT_DATASET_PATH) -> List[Dict[str, str]]:
@@ -38,24 +47,42 @@ def load_training_dataset(dataset_path: Path = DEFAULT_DATASET_PATH) -> List[Dic
 
 
 def build_category_pipeline() -> Pipeline:
-    """Create the supervised TF-IDF + Logistic Regression main category pipeline."""
+    """Create the supervised Word + Char-Ngram TF-IDF + Logistic Regression main category pipeline."""
     return Pipeline(
         [
             (
-                "tfidf",
-                TfidfVectorizer(
-                    ngram_range=(1, 2),
-                    sublinear_tf=True,
-                    stop_words="english",
-                    min_df=1,
-                    max_features=5000,
+                "features",
+                FeatureUnion(
+                    [
+                        (
+                            "word",
+                            TfidfVectorizer(
+                                ngram_range=(1, 2),
+                                sublinear_tf=True,
+                                stop_words="english",
+                                min_df=1,
+                                max_features=6000,
+                            ),
+                        ),
+                        (
+                            "char",
+                            TfidfVectorizer(
+                                analyzer="char_wb",
+                                ngram_range=(3, 5),
+                                sublinear_tf=True,
+                                min_df=2,
+                                max_features=12000,
+                            ),
+                        ),
+                    ],
+                    transformer_weights={"word": 1.0, "char": 0.85},
                 ),
             ),
             (
                 "clf",
                 LogisticRegression(
-                    C=5.0,
-                    max_iter=1000,
+                    C=4.0,
+                    max_iter=1500,
                     class_weight="balanced",
                     random_state=42,
                 ),
@@ -65,24 +92,42 @@ def build_category_pipeline() -> Pipeline:
 
 
 def build_subcategory_pipeline() -> Pipeline:
-    """Create a supervised TF-IDF + Logistic Regression subcategory pipeline."""
+    """Create a supervised Word + Char-Ngram TF-IDF + Logistic Regression subcategory pipeline."""
     return Pipeline(
         [
             (
-                "tfidf",
-                TfidfVectorizer(
-                    ngram_range=(1, 2),
-                    sublinear_tf=True,
-                    stop_words="english",
-                    min_df=1,
-                    max_features=2000,
+                "features",
+                FeatureUnion(
+                    [
+                        (
+                            "word",
+                            TfidfVectorizer(
+                                ngram_range=(1, 2),
+                                sublinear_tf=True,
+                                stop_words="english",
+                                min_df=1,
+                                max_features=3000,
+                            ),
+                        ),
+                        (
+                            "char",
+                            TfidfVectorizer(
+                                analyzer="char_wb",
+                                ngram_range=(3, 5),
+                                sublinear_tf=True,
+                                min_df=1,
+                                max_features=5000,
+                            ),
+                        ),
+                    ],
+                    transformer_weights={"word": 1.0, "char": 0.8},
                 ),
             ),
             (
                 "clf",
                 LogisticRegression(
-                    C=4.0,
-                    max_iter=1000,
+                    C=3.5,
+                    max_iter=1500,
                     class_weight="balanced",
                     random_state=42,
                 ),
@@ -97,7 +142,7 @@ def train_and_save_model(
 ) -> Dict[str, Any]:
     """Train category & subcategory supervised models and serialize them with joblib."""
     records = load_training_dataset(dataset_path)
-    texts = [f"{r['title']} {r['description']}" for r in records]
+    texts = [normalize_complaint_text(f"{r['title']} {r['description']}") for r in records]
     categories = [r["category"] for r in records]
 
     category_pipeline = build_category_pipeline()
@@ -113,7 +158,7 @@ def train_and_save_model(
         sub_labels = [r["subcategory"] for r in cat_rows]
         unique_subs = sorted(set(sub_labels))
         if len(unique_subs) >= 2:
-            sub_texts = [f"{r['title']} {r['description']}" for r in cat_rows]
+            sub_texts = [normalize_complaint_text(f"{r['title']} {r['description']}") for r in cat_rows]
             sub_pipe = build_subcategory_pipeline()
             sub_pipe.fit(sub_texts, sub_labels)
             subcategory_models[cat_name] = sub_pipe

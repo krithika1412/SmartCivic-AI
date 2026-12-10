@@ -27,16 +27,17 @@ This guide prepares SmartCivic AI for deployment across **Vercel** (React + Vite
 
 ### Option A: Render Blueprint (`render.yaml`)
 1. Log in to **Render** → **New +** → **Blueprint** (or **Web Service**) and select your GitHub repository.
-2. Render automatically reads [render.yaml](file:///D:/scs/render.yaml):
+2. Render automatically reads [render.yaml](file:///D:/scs/render.yaml) and [ai-service/.python-version](file:///D:/scs/ai-service/.python-version):
    - **Root Directory:** `ai-service`
-   - **Runtime:** Python 3.11+
+   - **Runtime:** Python `3.11.11` (`PYTHON_VERSION=3.11.11`)
    - **Build Command:** `pip install --upgrade pip && pip install -r requirements.txt`
    - **Start Command:** `uvicorn app.main:app --host 0.0.0.0 --port $PORT`
    - **Health Check Path:** `/health` (served by [health.py](file:///D:/scs/ai-service/app/api/routes/health.py))
 3. Set private environment variables in the Render dashboard (`sync: false`):
    - `SUPABASE_URL` = `https://<project-ref>.supabase.co`
    - `SUPABASE_SERVICE_ROLE_KEY` = server-only Supabase Service Role key *(never put this in Vercel)*
-   - `ALLOWED_ORIGINS` = `https://<your-vercel-app>.vercel.app` *(exact production Vercel origin; comma-separated for custom domains, no trailing slashes)*
+   - `ALLOWED_ORIGINS` = `https://<your-vercel-app>.vercel.app` *(exact production Vercel origin; comma-separated for custom domains, trailing slashes are normalized automatically)*
+   - `ALLOWED_ORIGIN_REGEX` = *(optional, e.g. `https://.*\.vercel\.app` to permit Vercel preview URLs)*
    - `MODEL_PATH` = `app/ml/artifacts/civic_tfidf_model.joblib`
    - `APP_ENV` = `production`
 4. Deploy and verify `GET https://<your-render-service>.onrender.com/health` returns `"status": "ok"` and `"supabase_backend": "connected_config"`.

@@ -93,6 +93,27 @@ export function TopNav({ onMenuToggle }: TopNavProps) {
 
   const unreadCount = notifications.filter((n) => !n.is_read).length;
 
+  const handleNotificationClick = (item: NotificationItem) => {
+    setIsNotifOpen(false);
+    if (!item.is_read && notificationService.markAsRead) {
+      setNotifications((prev) =>
+        prev.map((n) => (n.id === item.id ? { ...n, is_read: true } : n)),
+      );
+      void notificationService.markAsRead(item.id);
+    }
+    if (item.complaint_id) {
+      if (profile?.role === 'officer') {
+        navigate(`/officer/complaints/${item.complaint_id}`);
+      } else if (profile?.role === 'citizen') {
+        navigate(`/citizen/complaints/${item.complaint_id}`);
+      } else {
+        navigate('/notifications');
+      }
+    } else {
+      navigate('/notifications');
+    }
+  };
+
   const handleSignOut = async () => {
     setIsProfileOpen(false);
     await signOut();
@@ -159,15 +180,25 @@ export function TopNav({ onMenuToggle }: TopNavProps) {
               ) : (
                 <ul className="max-h-64 space-y-2 overflow-y-auto">
                   {notifications.slice(0, 5).map((item) => (
-                    <li
-                      key={item.id}
-                      className="rounded-lg border border-slate-100 bg-slate-50 p-2.5 text-xs"
-                    >
-                      <p className="font-semibold text-navy-900">{item.title}</p>
-                      <p className="mt-0.5 text-slate-600">{item.message}</p>
-                      <p className="mt-1 text-[11px] text-slate-400">
-                        {formatDateTime(item.created_at)}
-                      </p>
+                    <li key={item.id}>
+                      <button
+                        type="button"
+                        onClick={() => handleNotificationClick(item)}
+                        className={`w-full cursor-pointer rounded-lg border p-2.5 text-left text-xs transition-colors hover:border-teal-300 ${
+                          item.is_read
+                            ? 'border-slate-100 bg-slate-50'
+                            : 'border-teal-200 bg-teal-50/60'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="font-semibold text-navy-900">{item.title}</p>
+                          {!item.is_read ? <Badge variant="teal">New</Badge> : null}
+                        </div>
+                        <p className="mt-0.5 text-slate-600">{item.message}</p>
+                        <p className="mt-1 text-[11px] text-slate-400">
+                          {formatDateTime(item.created_at)}
+                        </p>
+                      </button>
                     </li>
                   ))}
                 </ul>

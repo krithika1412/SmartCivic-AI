@@ -117,7 +117,14 @@ export function NotificationsPage() {
                   </div>
                   <div className="flex items-center gap-2">
                     {item.complaint_id && profile?.role === 'citizen' ? (
-                      <Link to={`/citizen/complaints/${item.complaint_id}`}>
+                      <Link
+                        to={`/citizen/complaints/${item.complaint_id}`}
+                        onClick={() => {
+                          if (!item.is_read) {
+                            void handleMarkRead(item.id);
+                          }
+                        }}
+                      >
                         <Button variant="outline" size="sm">
                           View Ticket
                         </Button>

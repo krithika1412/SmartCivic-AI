@@ -17,6 +17,7 @@ from app.ml.taxonomy import (
 from app.ml.trainer import (
     DEFAULT_ARTIFACT_PATH,
     DEFAULT_DATASET_PATH,
+    normalize_complaint_text,
     train_and_save_model,
 )
 
@@ -42,20 +43,32 @@ class TfidfComplaintClassifier(BaseComplaintClassifier):
         return self._artifact is not None
 
     def load(self) -> None:
-        """Load trained joblib model artifact, training from dataset if not yet built."""
+        """Load trained joblib model artifact, rebuilding from dataset if missing or incompatible."""
         if self.artifact_path.exists():
-            self._artifact = joblib.load(self.artifact_path)
-        else:
-            self._artifact = train_and_save_model(
-                dataset_path=self.dataset_path,
-                artifact_path=self.artifact_path,
-            )
+            try:
+                self._artifact = joblib.load(self.artifact_path)
+                return
+            except Exception:
+                pass
+        self._artifact = train_and_save_model(
+            dataset_path=self.dataset_path,
+            artifact_path=self.artifact_path,
+        )
 
     def _ensure_loaded(self) -> Dict[str, Any]:
         if self._artifact is None:
             self.load()
         assert self._artifact is not None
         return self._artifact
+
+    @staticmethod
+    def _get_word_vectorizer(category_pipeline: Any) -> Any:
+        steps = category_pipeline.named_steps
+        if "features" in steps:
+            for name, transformer in steps["features"].transformer_list:
+                if name == "word":
+                    return transformer
+        return steps.get("tfidf")
 
     def _extract_keywords(
         self,
@@ -64,7 +77,9 @@ class TfidfComplaintClassifier(BaseComplaintClassifier):
         target_class_index: int,
         limit: int = 5,
     ) -> List[str]:
-        vectorizer = category_pipeline.named_steps["tfidf"]
+        vectorizer = self._get_word_vectorizer(category_pipeline)
+        if vectorizer is None:
+            return []
         clf = category_pipeline.named_steps["clf"]
 
         vec = vectorizer.transform([text])
@@ -120,11 +135,14 @@ class TfidfComplaintClassifier(BaseComplaintClassifier):
     ) -> ClassificationPrediction:
         artifact = self._ensure_loaded()
         category_pipeline = artifact["category_pipeline"]
-        combined_text = f"{title.strip()} {description.strip()}".strip()
+        combined_text = normalize_complaint_text(f"{title.strip()} {description.strip()}")
 
-        vectorizer = category_pipeline.named_steps["tfidf"]
-        vec = vectorizer.transform([combined_text])
-        has_known_vocabulary = vec.nnz > 0
+        word_vectorizer = self._get_word_vectorizer(category_pipeline)
+        has_known_word_vocab = (
+            word_vectorizer.transform([combined_text]).nnz > 0
+            if word_vectorizer is not None
+            else True
+        )
 
         probs: np.ndarray = category_pipeline.predict_proba([combined_text])[0]
         classes: List[str] = list(category_pipeline.classes_)
@@ -144,12 +162,16 @@ class TfidfComplaintClassifier(BaseComplaintClassifier):
 
         keywords = self._extract_keywords(category_pipeline, combined_text, top_idx)
 
-        if not has_known_vocabulary or top_confidence < confidence_threshold:
+        # Require recognized word vocabulary OR strong subword probability (for mild typos), never forcing weak noise
+        insufficient_signal = (not has_known_word_vocab and top_confidence < max(confidence_threshold, 0.30)) or (
+            top_confidence < confidence_threshold
+        )
+        if insufficient_signal:
             fallback_sub = UNKNOWN_FALLBACK_SUBCATEGORY
             reason = (
                 "No recognized civic domain terms matched the trained vocabulary; "
                 f"assigned fallback category '{UNKNOWN_FALLBACK_CATEGORY}'."
-                if not has_known_vocabulary
+                if not has_known_word_vocab
                 else f"Top model confidence ({top_confidence:.2f}) was below threshold ({confidence_threshold:.2f}); "
                 f"assigned fallback category '{UNKNOWN_FALLBACK_CATEGORY}'."
             )

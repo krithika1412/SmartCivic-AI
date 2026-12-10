@@ -1,4 +1,4 @@
-import { AI_SERVICE_BASE_URL, fetchAiService } from '@/lib/api';
+import { AI_SERVICE_BASE_URL, fetchAiService, formatAiConnectionError } from '@/lib/api';
 import type { AIServiceHealth, ServiceResult } from '@/types';
 
 export interface ComplaintAnalysisInput {
@@ -119,10 +119,11 @@ export const aiAnalysisService = {
     }
 
     const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), 15000);
+    const timer = window.setTimeout(() => controller.abort(), 45000);
+    const url = `${AI_SERVICE_BASE_URL}/analyze-image`;
 
     try {
-      const response = await fetch(`${AI_SERVICE_BASE_URL}/analyze-image`, {
+      const response = await fetch(url, {
         method: 'POST',
         body: formData,
         signal: controller.signal,
@@ -130,14 +131,33 @@ export const aiAnalysisService = {
 
       if (!response.ok) {
         const errorText = await response.text().catch(() => '');
-        throw new Error(errorText || `Image analysis failed (${response.status})`);
+        let detail = `Image analysis failed (HTTP ${response.status})`;
+        if (errorText) {
+          try {
+            const parsed = JSON.parse(errorText) as { detail?: unknown };
+            if (typeof parsed.detail === 'string' && parsed.detail.trim()) {
+              detail = parsed.detail.trim();
+            }
+          } catch {
+            if (!errorText.trim().startsWith('<') && errorText.length <= 240) {
+              detail = errorText.trim();
+            }
+          }
+        }
+        throw new Error(detail);
       }
 
       const data = (await response.json()) as AnalyzeImagesResult;
       return { data, error: null };
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Image analysis request failed';
-      return { data: null, error: message };
+      if (import.meta.env.DEV) {
+        console.warn('[SmartCivic AI] analyzeImages failure:', {
+          url,
+          origin: typeof window !== 'undefined' ? window.location.origin : 'ssr',
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+      return { data: null, error: formatAiConnectionError(err) };
     } finally {
       window.clearTimeout(timer);
     }

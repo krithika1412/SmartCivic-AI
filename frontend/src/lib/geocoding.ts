@@ -1,6 +1,10 @@
 export interface ReverseGeocodeResult {
   address: string | null;
   city: string | null;
+  street?: string | null;
+  area?: string | null;
+  district?: string | null;
+  state?: string | null;
 }
 
 export interface LocationSearchResult {
@@ -105,25 +109,50 @@ export async function reverseGeocode(
     const data = (await res.json()) as {
       display_name?: string;
       address?: {
+        road?: string;
+        pedestrian?: string;
+        residential?: string;
+        suburb?: string;
+        neighbourhood?: string;
+        quarter?: string;
+        city_district?: string;
         city?: string;
         town?: string;
         village?: string;
         municipality?: string;
+        state_district?: string;
         county?: string;
+        state?: string;
       };
     };
 
+    const street =
+      data.address?.road ||
+      data.address?.pedestrian ||
+      data.address?.residential ||
+      null;
+    const area =
+      data.address?.suburb ||
+      data.address?.neighbourhood ||
+      data.address?.quarter ||
+      data.address?.city_district ||
+      null;
     const city =
       data.address?.city ||
       data.address?.town ||
       data.address?.village ||
       data.address?.municipality ||
-      data.address?.county ||
       null;
+    const district = data.address?.state_district || data.address?.county || null;
+    const state = data.address?.state || null;
 
     return {
       address: data.display_name ?? null,
-      city,
+      city: city || district,
+      street,
+      area,
+      district,
+      state,
     };
   } catch {
     return { address: null, city: null };

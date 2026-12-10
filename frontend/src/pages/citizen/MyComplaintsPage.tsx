@@ -1,5 +1,17 @@
-import { useCallback, useMemo, useState, type FormEvent } from 'react';
-import { Eye, FilePlus2, HandHelping, RefreshCw, Search } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import {
+  Building2,
+  Calendar,
+  ChevronLeft,
+  ChevronRight,
+  Eye,
+  FilePlus2,
+  HandHelping,
+  Image as ImageIcon,
+  MapPin,
+  RefreshCw,
+  Search,
+} from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { toast } from 'sonner';
 import { EmptyState } from '@/components/common/EmptyState';
@@ -13,9 +25,15 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { useAuth } from '@/contexts/AuthContext';
 import { useAsyncQuery } from '@/hooks/useAsyncQuery';
+import { supabase } from '@/lib/supabase';
 import { formatDateTime } from '@/lib/utils';
 import { complaintService } from '@/services/complaintService';
+import { routingService } from '@/services/routingService';
+import { wardService } from '@/services/wardService';
 import type { ComplaintStatus } from '@/types';
+
+const PAGE_SIZE = 10;
+let myComplaintsChannelSeq = 0;
 
 const STATUS_OPTIONS: ComplaintStatus[] = [
   'submitted',
@@ -48,15 +66,141 @@ export function MyComplaintsPage() {
   const categoriesQuery = useCallback(() => complaintService.listCategories(), []);
   const { data: categoriesData } = useAsyncQuery(categoriesQuery);
 
+  const departmentsQuery = useCallback(async () => {
+    if (!routingService.listDepartments) {
+      return { data: [], error: null };
+    }
+    try {
+      return await routingService.listDepartments();
+    } catch {
+      return { data: [], error: null };
+    }
+  }, []);
+  const { data: departmentsData } = useAsyncQuery(departmentsQuery);
+
+  const wardsQuery = useCallback(async () => {
+    if (!wardService.listWards) {
+      return { data: [], error: null };
+    }
+    try {
+      return await wardService.listWards();
+    } catch {
+      return { data: [], error: null };
+    }
+  }, []);
+  const { data: wardsData } = useAsyncQuery(wardsQuery);
+
+  const zonesQuery = useCallback(async () => {
+    if (!wardService.listZones) {
+      return { data: [], error: null };
+    }
+    try {
+      return await wardService.listZones();
+    } catch {
+      return { data: [], error: null };
+    }
+  }, []);
+  const { data: zonesData } = useAsyncQuery(zonesQuery);
+
+  const [thumbnailsByComplaint, setThumbnailsByComplaint] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    if (complaints.length === 0 || !complaintService.listCitizenMediaThumbnails) {
+      return;
+    }
+    let active = true;
+    const ids = complaints.map((c) => c.id);
+    complaintService
+      .listCitizenMediaThumbnails(ids)
+      .then((map) => {
+        if (!active || !map) return;
+        setThumbnailsByComplaint(map);
+      })
+      .catch(() => {
+        // Non-blocking: cards still render without thumbnail preview
+      });
+    return () => {
+      active = false;
+    };
+  }, [complaints]);
+
+  // Realtime subscription so newly submitted/updated complaints appear automatically
+  useEffect(() => {
+    if (
+      !supabase ||
+      !userId ||
+      typeof supabase.channel !== 'function' ||
+      import.meta.env.MODE === 'test'
+    ) {
+      return;
+    }
+
+    const client = supabase;
+    myComplaintsChannelSeq += 1;
+    const channelName = `citizen-complaints:${userId}:${myComplaintsChannelSeq}`;
+    let channel: ReturnType<typeof client.channel> | null = null;
+
+    try {
+      channel = client.channel(channelName);
+      channel.on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'complaints',
+          filter: `citizen_id=eq.${userId}`,
+        },
+        () => {
+          refetch();
+        },
+      );
+      channel.subscribe();
+    } catch {
+      // Realtime failures never crash complaint history rendering
+    }
+
+    return () => {
+      if (channel && typeof client.removeChannel === 'function') {
+        void client.removeChannel(channel);
+      }
+    };
+  }, [userId, refetch]);
+
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('');
+  const [sortOrder, setSortOrder] = useState<'latest' | 'oldest'>('latest');
+  const [currentPage, setCurrentPage] = useState(1);
 
   // Support / corroborate an existing complaint by complaint number
   const [showSupportForm, setShowSupportForm] = useState(false);
   const [supportNumber, setSupportNumber] = useState('');
   const [supportDetails, setSupportDetails] = useState('');
   const [isSupporting, setIsSupporting] = useState(false);
+
+  const departmentById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const dept of departmentsData ?? []) {
+      map.set(dept.id, `${dept.department_name} (${dept.department_code})`);
+    }
+    return map;
+  }, [departmentsData]);
+
+  const wardById = useMemo(() => {
+    const map = new Map<string, { ward_number: string; ward_name: string }>();
+    for (const ward of wardsData ?? []) {
+      map.set(ward.id, { ward_number: ward.ward_number, ward_name: ward.ward_name });
+    }
+    return map;
+  }, [wardsData]);
+
+  const zoneById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const zone of zonesData ?? []) {
+      map.set(zone.id, zone.zone_name);
+    }
+    return map;
+  }, [zonesData]);
 
   const categoryOptions = useMemo(() => {
     const names = new Set<string>();
@@ -67,17 +211,31 @@ export function MyComplaintsPage() {
 
   const filteredComplaints = useMemo(() => {
     const term = searchTerm.trim().toLowerCase();
-    return complaints.filter((c) => {
+    const list = complaints.filter((c) => {
       if (statusFilter && c.status !== statusFilter) return false;
       if (categoryFilter && c.category !== categoryFilter) return false;
       if (term) {
         const matchesNumber = c.complaint_number.toLowerCase().includes(term);
         const matchesTitle = c.title.toLowerCase().includes(term);
-        if (!matchesNumber && !matchesTitle) return false;
+        const matchesAddress = (c.address ?? '').toLowerCase().includes(term);
+        if (!matchesNumber && !matchesTitle && !matchesAddress) return false;
       }
       return true;
     });
-  }, [complaints, searchTerm, statusFilter, categoryFilter]);
+
+    return [...list].sort((a, b) => {
+      const aTime = new Date(a.created_at).getTime();
+      const bTime = new Date(b.created_at).getTime();
+      return sortOrder === 'latest' ? bTime - aTime : aTime - bTime;
+    });
+  }, [complaints, searchTerm, statusFilter, categoryFilter, sortOrder]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredComplaints.length / PAGE_SIZE));
+  const safePage = Math.min(currentPage, totalPages);
+  const paginatedComplaints = useMemo(() => {
+    const start = (safePage - 1) * PAGE_SIZE;
+    return filteredComplaints.slice(start, start + PAGE_SIZE);
+  }, [filteredComplaints, safePage]);
 
   const handleSupportIncident = async (event: FormEvent) => {
     event.preventDefault();
@@ -188,23 +346,29 @@ export function MyComplaintsPage() {
         </Card>
       ) : null}
 
-      {/* Search & Filters */}
+      {/* Search, Filters & Sort */}
       <Card>
-        <CardContent className="grid gap-3 pt-5 sm:grid-cols-4">
+        <CardContent className="grid gap-3 pt-5 sm:grid-cols-2 lg:grid-cols-5">
           <div className="relative sm:col-span-2">
             <Search className="pointer-events-none absolute top-3 left-3 h-4 w-4 text-slate-400" />
             <Input
               aria-label="Search by complaint number or title"
-              placeholder="Search by complaint # (e.g. SC-2026-00001) or title..."
+              placeholder="Search by complaint # (e.g. SC-2026-00001), title, or address..."
               value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
+              onChange={(e) => {
+                setSearchTerm(e.target.value);
+                setCurrentPage(1);
+              }}
               className="pl-9"
             />
           </div>
           <select
             aria-label="Filter by status"
             value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
+            onChange={(e) => {
+              setStatusFilter(e.target.value);
+              setCurrentPage(1);
+            }}
             className="flex h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
           >
             <option value="">All Statuses</option>
@@ -217,7 +381,10 @@ export function MyComplaintsPage() {
           <select
             aria-label="Filter by category"
             value={categoryFilter}
-            onChange={(e) => setCategoryFilter(e.target.value)}
+            onChange={(e) => {
+              setCategoryFilter(e.target.value);
+              setCurrentPage(1);
+            }}
             className="flex h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
           >
             <option value="">All Categories</option>
@@ -227,12 +394,31 @@ export function MyComplaintsPage() {
               </option>
             ))}
           </select>
+          <select
+            aria-label="Sort complaints"
+            value={sortOrder}
+            onChange={(e) => {
+              setSortOrder(e.target.value as 'latest' | 'oldest');
+              setCurrentPage(1);
+            }}
+            className="flex h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
+          >
+            <option value="latest">Sort: Latest First</option>
+            <option value="oldest">Sort: Oldest First</option>
+          </select>
         </CardContent>
       </Card>
 
       <Card>
-        <CardHeader>
+        <CardHeader className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
           <CardTitle>Complaint History ({filteredComplaints.length})</CardTitle>
+          {filteredComplaints.length > 0 ? (
+            <p className="text-xs text-slate-500">
+              Showing {(safePage - 1) * PAGE_SIZE + 1}–
+              {Math.min(safePage * PAGE_SIZE, filteredComplaints.length)} of{' '}
+              {filteredComplaints.length}
+            </p>
+          ) : null}
         </CardHeader>
         <CardContent>
           {isLoading ? (
@@ -270,48 +456,120 @@ export function MyComplaintsPage() {
               }
             />
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm">
-                <thead>
-                  <tr className="border-b border-slate-200 text-xs uppercase text-slate-500">
-                    <th className="py-3 pr-4">Complaint #</th>
-                    <th className="py-3 pr-4">Title</th>
-                    <th className="py-3 pr-4">Category</th>
-                    <th className="py-3 pr-4">Severity</th>
-                    <th className="py-3 pr-4">Status</th>
-                    <th className="py-3 pr-4">Submitted</th>
-                    <th className="py-3 text-right">Details</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {filteredComplaints.map((c) => (
-                    <tr key={c.id}>
-                      <td className="py-3 pr-4 font-mono text-xs font-medium text-teal-700">
-                        {c.complaint_number}
-                      </td>
-                      <td className="py-3 pr-4 font-medium text-navy-900">{c.title}</td>
-                      <td className="py-3 pr-4 text-slate-600">{c.category}</td>
-                      <td className="py-3 pr-4">
-                        <ComplaintSeverityBadge severity={c.severity} />
-                      </td>
-                      <td className="py-3 pr-4">
-                        <ComplaintStatusBadge status={c.status} />
-                      </td>
-                      <td className="py-3 pr-4 text-xs text-slate-500">
-                        {formatDateTime(c.created_at)}
-                      </td>
-                      <td className="py-3 text-right">
+            <div className="space-y-4">
+              <div className="grid gap-3">
+                {paginatedComplaints.map((c) => {
+                  const thumbUrl = thumbnailsByComplaint[c.id];
+                  const wardInfo = c.ward_id ? wardById.get(c.ward_id) : null;
+                  const zoneName = c.zone_id ? zoneById.get(c.zone_id) : null;
+                  const deptLabel = c.assigned_department_id
+                    ? (departmentById.get(c.assigned_department_id) ?? 'Assigned Department')
+                    : 'Awaiting Department Assignment';
+                  const locationText =
+                    c.address ||
+                    (typeof c.latitude === 'number' && typeof c.longitude === 'number'
+                      ? `${c.latitude.toFixed(4)}, ${c.longitude.toFixed(4)}`
+                      : 'Location recorded');
+
+                  return (
+                    <article
+                      key={c.id}
+                      className="flex flex-col justify-between gap-4 rounded-xl border border-slate-200 bg-white p-4 transition-colors hover:border-teal-300 sm:flex-row sm:items-start"
+                    >
+                      <div className="flex min-w-0 flex-1 gap-3.5">
+                        <div className="hidden h-20 w-24 shrink-0 overflow-hidden rounded-lg border border-slate-200 bg-slate-50 sm:flex sm:items-center sm:justify-center">
+                          {thumbUrl ? (
+                            <img
+                              src={thumbUrl}
+                              alt={`Evidence for ${c.complaint_number}`}
+                              className="h-full w-full object-cover"
+                            />
+                          ) : (
+                            <ImageIcon className="h-5 w-5 text-slate-300" />
+                          )}
+                        </div>
+
+                        <div className="min-w-0 flex-1 space-y-1.5">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono text-xs font-semibold text-teal-700">
+                              {c.complaint_number}
+                            </span>
+                            <ComplaintSeverityBadge severity={c.severity} />
+                            <ComplaintStatusBadge status={c.status} />
+                          </div>
+
+                          <h3 className="truncate text-sm font-semibold text-navy-900">
+                            {c.title}
+                          </h3>
+
+                          <p className="text-xs text-slate-600">
+                            <span className="font-medium text-slate-800">{c.category}</span>
+                            {c.subcategory ? ` • ${c.subcategory}` : ''}
+                          </p>
+
+                          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-0.5 text-xs text-slate-500">
+                            <span className="inline-flex items-center gap-1">
+                              <Calendar className="h-3.5 w-3.5 text-slate-400" />
+                              {formatDateTime(c.created_at)}
+                            </span>
+                            <span className="inline-flex items-center gap-1">
+                              <MapPin className="h-3.5 w-3.5 text-slate-400" />
+                              {locationText}
+                            </span>
+                            <span>
+                              {wardInfo
+                                ? `Ward ${wardInfo.ward_number} (${wardInfo.ward_name})`
+                                : 'Ward pending'}
+                              {zoneName ? ` • ${zoneName}` : ''}
+                            </span>
+                            <span className="inline-flex items-center gap-1">
+                              <Building2 className="h-3.5 w-3.5 text-slate-400" />
+                              {deptLabel}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex shrink-0 items-center justify-end gap-2 self-end sm:self-center">
                         <Link to={`/citizen/complaints/${c.id}`}>
                           <Button variant="outline" size="sm">
                             <Eye className="h-3.5 w-3.5" />
                             View
                           </Button>
                         </Link>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+
+              {totalPages > 1 ? (
+                <div className="flex items-center justify-between border-t border-slate-200 pt-4 text-xs text-slate-600">
+                  <span>
+                    Page {safePage} of {totalPages}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={safePage <= 1}
+                      onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                    >
+                      <ChevronLeft className="h-3.5 w-3.5" />
+                      Previous
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={safePage >= totalPages}
+                      onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                    >
+                      Next
+                      <ChevronRight className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
+                </div>
+              ) : null}
             </div>
           )}
         </CardContent>

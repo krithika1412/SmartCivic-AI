@@ -58,10 +58,19 @@ export interface ComplaintDetailData {
   department: Department | null;
   ward: Ward | null;
   zone: Zone | null;
+  assignedOfficerLabel?: string | null;
+  supervisorLabel?: string | null;
   history: ComplaintHistory[];
   media: Array<ComplaintMedia & { signedUrl: string | null }>;
   reports: ComplaintReport[];
   feedback: ComplaintFeedback[];
+}
+
+export interface ProcessImageEvidence {
+  image_category?: string;
+  image_confidence?: number | null;
+  visible_damage_indicators?: string[];
+  image_usable_count?: number;
 }
 
 export interface ProcessComplaintResult {
@@ -71,6 +80,11 @@ export interface ProcessComplaintResult {
   category: string;
   severity: string;
   ai_confidence: number | null;
+  text_predicted_category?: string | null;
+  text_confidence?: number | null;
+  image_predicted_category?: string | null;
+  image_confidence?: number | null;
+  needs_human_review?: boolean;
   ward_code: string | null;
   zone_code: string | null;
   assigned_department_code: string | null;
@@ -161,12 +175,54 @@ export const complaintService = {
       }),
     );
 
+    let assignedOfficerLabel: string | null = null;
+    let supervisorLabel: string | null = null;
+    if (complaint.assigned_officer_id) {
+      try {
+        const { data: offRow } = await supabase
+          .from('officers')
+          .select('designation, user_id, escalation_supervisor_id')
+          .eq('id', complaint.assigned_officer_id)
+          .maybeSingle();
+        if (offRow) {
+          const off = offRow as {
+            designation: string;
+            user_id: string;
+            escalation_supervisor_id?: string | null;
+          };
+          const { data: offUser } = await supabase
+            .from('users')
+            .select('full_name')
+            .eq('id', off.user_id)
+            .maybeSingle();
+          assignedOfficerLabel = offUser?.full_name
+            ? `${offUser.full_name} (${off.designation})`
+            : off.designation;
+
+          if (off.escalation_supervisor_id) {
+            const { data: supUser } = await supabase
+              .from('users')
+              .select('full_name')
+              .eq('id', off.escalation_supervisor_id)
+              .maybeSingle();
+            if (supUser?.full_name) {
+              supervisorLabel = supUser.full_name;
+            }
+          }
+        }
+      } catch {
+        // Non-blocking if RLS restricts staff identity fields
+      }
+    }
+
     return {
       data: {
         complaint,
         department: (deptRes.data as Department | null) ?? null,
         ward: (wardRes.data as Ward | null) ?? null,
         zone: (zoneRes.data as Zone | null) ?? null,
+        assignedOfficerLabel,
+        supervisorLabel,
         history: historyRes.data ?? [],
         media: mediaWithUrls,
         reports: reportsRes.data ?? [],
@@ -318,7 +374,7 @@ export const complaintService = {
       .insert({
         citizen_id: input.citizen_id,
         title: input.title,
-        description: input.description,
+        description: input.description ?? '',
         category: input.category,
         subcategory: input.subcategory ?? null,
         latitude: input.latitude ?? null,
@@ -331,7 +387,13 @@ export const complaintService = {
       .single();
 
     if (error) {
-      return { data: null, error: error.message };
+      if (import.meta.env.DEV) {
+        console.error('Supabase complaint insert failed:', error);
+      }
+      const msg = /complaints_citizen_id_fkey/i.test(error.message)
+        ? 'Your user profile record is still syncing in public.users. Refresh once or contact support.'
+        : error.message;
+      return { data: null, error: msg };
     }
 
     return { data: data as Complaint, error: null };
@@ -397,6 +459,7 @@ export const complaintService = {
   async processComplaintPipeline(
     complaintId: string,
     accessToken: string,
+    imageEvidence?: ProcessImageEvidence,
   ): Promise<ServiceResult<ProcessComplaintResult>> {
     try {
       const data = await fetchAiService<ProcessComplaintResult>(
@@ -406,6 +469,7 @@ export const complaintService = {
           headers: {
             Authorization: `Bearer ${accessToken}`,
           },
+          body: imageEvidence ? JSON.stringify(imageEvidence) : undefined,
         },
       );
       return { data, error: null };
@@ -414,6 +478,38 @@ export const complaintService = {
         data: null,
         error: err instanceof Error ? err.message : 'Automated triage service unavailable.',
       };
+    }
+  },
+
+  async listCitizenMediaThumbnails(
+    complaintIds: string[],
+  ): Promise<Record<string, string>> {
+    if (!supabase || complaintIds.length === 0) return {};
+    try {
+      const { data, error } = await supabase
+        .from('complaint_media')
+        .select('complaint_id, file_path, media_type, uploaded_at')
+        .in('complaint_id', complaintIds)
+        .eq('media_type', 'image')
+        .order('uploaded_at', { ascending: true });
+      if (error || !data) return {};
+
+      const firstByComplaint = new Map<string, string>();
+      for (const row of data as Array<{ complaint_id: string; file_path: string }>) {
+        if (!firstByComplaint.has(row.complaint_id)) {
+          firstByComplaint.set(row.complaint_id, row.file_path);
+        }
+      }
+
+      const entries = await Promise.all(
+        Array.from(firstByComplaint.entries()).map(async ([cid, path]) => {
+          const url = await this.getSignedMediaUrl(path);
+          return url ? ([cid, url] as const) : null;
+        }),
+      );
+      return Object.fromEntries(entries.filter((e): e is readonly [string, string] => e !== null));
+    } catch {
+      return {};
     }
   },
 

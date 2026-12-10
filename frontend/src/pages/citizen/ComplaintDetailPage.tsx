@@ -1,4 +1,4 @@
-import { useCallback, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useCallback, useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -6,10 +6,14 @@ import {
   Camera,
   CheckCircle2,
   Clock,
+  Cpu,
+  Mail,
   MapPin,
   MessageSquarePlus,
   RefreshCw,
+  ShieldCheck,
   Star,
+  UserCheck,
 } from 'lucide-react';
 import { Link, useParams } from 'react-router-dom';
 import { toast } from 'sonner';
@@ -26,9 +30,134 @@ import { Label } from '@/components/ui/label';
 import { useAuth } from '@/contexts/AuthContext';
 import { useAsyncQuery } from '@/hooks/useAsyncQuery';
 import { validateImageUpload } from '@/lib/fileValidation';
+import { supabase } from '@/lib/supabase';
 import { formatDateTime } from '@/lib/utils';
 import { complaintService } from '@/services/complaintService';
-import type { VerificationOutcome } from '@/types';
+import type { Complaint, ComplaintHistory, VerificationOutcome } from '@/types';
+
+let detailChannelSeq = 0;
+
+interface ProgressStage {
+  key: string;
+  label: string;
+  completed: boolean;
+  current: boolean;
+  timestamp: string | null;
+}
+
+function buildComplaintProgressStages(
+  complaint: Complaint,
+  history: ComplaintHistory[],
+): ProgressStage[] {
+  const findHistoryTimestamp = (statuses: string[]): string | null => {
+    const match = history.find((entry) => statuses.includes(entry.new_status));
+    return match?.created_at ?? null;
+  };
+
+  const statusOrder = [
+    'submitted',
+    'triaged',
+    'assigned',
+    'accepted',
+    'in_progress',
+    'awaiting_verification',
+    'resolved',
+    'closed',
+  ];
+  const currentRank = statusOrder.indexOf(complaint.status);
+
+  const stageSpecs: Array<{
+    key: string;
+    label: string;
+    completed: boolean;
+    timestamp: string | null;
+  }> = [
+    {
+      key: 'submitted',
+      label: 'Submitted',
+      completed: Boolean(complaint.created_at),
+      timestamp: complaint.created_at,
+    },
+    {
+      key: 'ai_analysis',
+      label: 'AI Analysis',
+      completed:
+        complaint.ai_confidence !== null && complaint.ai_confidence !== undefined
+          ? true
+          : Boolean(complaint.ai_severity) ||
+            currentRank >= 1 ||
+            Boolean(findHistoryTimestamp(['triaged'])),
+      timestamp: findHistoryTimestamp(['triaged']),
+    },
+    {
+      key: 'department_assigned',
+      label: 'Department Assigned',
+      completed:
+        Boolean(complaint.assigned_department_id) ||
+        Boolean(complaint.assigned_at) ||
+        currentRank >= 2,
+      timestamp: complaint.assigned_at ?? findHistoryTimestamp(['assigned']),
+    },
+    {
+      key: 'officer_assigned',
+      label: 'Officer Assigned',
+      completed: Boolean(complaint.assigned_officer_id),
+      timestamp: complaint.assigned_officer_id
+        ? (complaint.assigned_at ?? findHistoryTimestamp(['assigned']))
+        : null,
+    },
+    {
+      key: 'accepted',
+      label: 'Accepted',
+      completed:
+        ['accepted', 'in_progress', 'awaiting_verification', 'resolved', 'closed'].includes(
+          complaint.status,
+        ) ||
+        Boolean(complaint.accepted_at) ||
+        Boolean(findHistoryTimestamp(['accepted'])),
+      timestamp: complaint.accepted_at ?? findHistoryTimestamp(['accepted']),
+    },
+    {
+      key: 'in_progress',
+      label: 'In Progress',
+      completed:
+        ['in_progress', 'awaiting_verification', 'resolved', 'closed'].includes(
+          complaint.status,
+        ) ||
+        Boolean(complaint.started_at) ||
+        Boolean(findHistoryTimestamp(['in_progress'])),
+      timestamp: complaint.started_at ?? findHistoryTimestamp(['in_progress']),
+    },
+    {
+      key: 'resolved',
+      label: 'Resolved',
+      completed:
+        ['awaiting_verification', 'resolved', 'closed'].includes(complaint.status) ||
+        Boolean(complaint.resolved_at) ||
+        Boolean(findHistoryTimestamp(['resolved', 'awaiting_verification'])),
+      timestamp:
+        complaint.resolved_at ?? findHistoryTimestamp(['resolved', 'awaiting_verification']),
+    },
+    {
+      key: 'closed',
+      label: 'Closed',
+      completed: complaint.status === 'closed',
+      timestamp: findHistoryTimestamp(['closed']),
+    },
+  ];
+
+  // Mark the next uncompleted step (or final step if reopened/closed) as current
+  const firstPendingIndex = stageSpecs.findIndex((stage) => !stage.completed);
+  const currentIndex =
+    firstPendingIndex === -1
+      ? stageSpecs.length - 1
+      : Math.max(0, firstPendingIndex);
+
+  return stageSpecs.map((stage, idx) => ({
+    ...stage,
+    current: !stage.completed && idx === currentIndex,
+  }));
+}
 
 const OUTCOME_LABELS: Record<VerificationOutcome, string> = {
   accepted: 'Resolution accepted',
@@ -47,6 +176,60 @@ export function ComplaintDetailPage() {
   const { data, error, isLoading, refetch } = useAsyncQuery(query, {
     enabled: Boolean(id),
   });
+
+  // Realtime subscription on complaint & audit history updates with clean teardown
+  useEffect(() => {
+    if (
+      !supabase ||
+      !id ||
+      typeof supabase.channel !== 'function' ||
+      import.meta.env.MODE === 'test'
+    ) {
+      return;
+    }
+
+    const client = supabase;
+    detailChannelSeq += 1;
+    const channelName = `complaint-detail:${id}:${detailChannelSeq}`;
+    let channel: ReturnType<typeof client.channel> | null = null;
+
+    try {
+      channel = client.channel(channelName);
+      channel.on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'complaints',
+          filter: `id=eq.${id}`,
+        },
+        () => {
+          refetch();
+        },
+      );
+      channel.on(
+        'postgres_changes',
+        {
+          event: 'INSERT',
+          schema: 'public',
+          table: 'complaint_history',
+          filter: `complaint_id=eq.${id}`,
+        },
+        () => {
+          refetch();
+        },
+      );
+      channel.subscribe();
+    } catch {
+      // Realtime errors never crash the detail view
+    }
+
+    return () => {
+      if (channel && typeof client.removeChannel === 'function') {
+        void client.removeChannel(channel);
+      }
+    };
+  }, [id, refetch]);
 
   const [additionalInfo, setAdditionalInfo] = useState('');
   const [isSubmittingReport, setIsSubmittingReport] = useState(false);
@@ -147,7 +330,19 @@ export function ComplaintDetailPage() {
     );
   }
 
-  const { complaint, department, ward, zone, history, media, reports, feedback } = data;
+  const {
+    complaint,
+    department,
+    ward,
+    zone,
+    history,
+    media,
+    reports,
+    feedback,
+    assignedOfficerLabel,
+    supervisorLabel,
+  } = data;
+  const progressStages = buildComplaintProgressStages(complaint, history);
   const currentCycle = complaint.resolution_cycle ?? 1;
   const currentCycleFeedback =
     feedback.find((f) => (f.resolution_cycle ?? 1) === currentCycle) ?? null;
@@ -172,7 +367,7 @@ export function ComplaintDetailPage() {
     <div className="space-y-6">
       <PageHeader
         title={complaint.title}
-        description={`Complaint Reference ${complaint.complaint_number} • Submitted ${formatDateTime(complaint.created_at)}`}
+        description={`Complaint Reference ${complaint.complaint_number} • ID ${complaint.id.slice(0, 8)} • Submitted ${formatDateTime(complaint.created_at)}`}
         badge={
           <div className="flex flex-wrap items-center gap-2">
             <ComplaintSeverityBadge severity={complaint.severity} />
@@ -198,7 +393,7 @@ export function ComplaintDetailPage() {
         }
       />
 
-      {/* Core Metadata & Assigned Department */}
+      {/* Core Metadata, Assignment & AI Analysis */}
       <div className="grid gap-6 lg:grid-cols-3">
         <Card className="lg:col-span-2">
           <CardHeader>
@@ -209,8 +404,13 @@ export function ComplaintDetailPage() {
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
-            <p className="whitespace-pre-line text-sm text-slate-700">{complaint.description}</p>
+            <p className="whitespace-pre-line text-sm text-slate-700">
+              {complaint.description?.trim()
+                ? complaint.description
+                : 'Image-only submission (no text description provided).'}
+            </p>
 
+            {/* Assignment & Location Details */}
             <div className="grid gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4 sm:grid-cols-2">
               <div>
                 <p className="text-xs font-medium uppercase text-slate-400">Assigned Department</p>
@@ -218,28 +418,104 @@ export function ComplaintDetailPage() {
                   <Building2 className="h-4 w-4 text-teal-600" />
                   {department
                     ? `${department.department_name} (${department.department_code})`
-                    : 'Pending Department Routing'}
+                    : 'Awaiting Department Assignment'}
                 </p>
+                {department?.contact_email ? (
+                  <p className="mt-1 flex items-center gap-1 text-xs text-slate-500">
+                    <Mail className="h-3.5 w-3.5 text-slate-400" />
+                    {department.contact_email}
+                  </p>
+                ) : null}
               </div>
+
+              <div>
+                <p className="text-xs font-medium uppercase text-slate-400">Assigned Officer</p>
+                <p className="mt-1 flex items-center gap-1.5 text-sm font-medium text-navy-900">
+                  <UserCheck className="h-4 w-4 text-teal-600" />
+                  {assignedOfficerLabel || 'Awaiting Officer Assignment'}
+                </p>
+                {complaint.assigned_at ? (
+                  <p className="mt-0.5 text-xs text-slate-500">
+                    Assigned {formatDateTime(complaint.assigned_at)}
+                  </p>
+                ) : null}
+                {supervisorLabel ? (
+                  <p className="mt-0.5 flex items-center gap-1 text-xs text-slate-500">
+                    <ShieldCheck className="h-3.5 w-3.5 text-slate-400" />
+                    Supervisor: {supervisorLabel}
+                  </p>
+                ) : null}
+              </div>
+
               <div>
                 <p className="text-xs font-medium uppercase text-slate-400">Ward &amp; Zone</p>
                 <p className="mt-1 flex items-center gap-1.5 text-sm text-slate-700">
                   <MapPin className="h-4 w-4 text-teal-600" />
-                  {ward ? `${ward.ward_number} — ${ward.ward_name}` : 'Pending Ward'}
+                  {ward ? `Ward ${ward.ward_number} — ${ward.ward_name}` : 'Ward identification pending'}
                   {zone ? ` (${zone.zone_name})` : ''}
                 </p>
               </div>
+
               <div>
                 <p className="text-xs font-medium uppercase text-slate-400">SLA Target Due</p>
                 <p className="mt-1 text-sm text-slate-700">
                   {complaint.due_at ? formatDateTime(complaint.due_at) : 'Calculated on triage'}
                 </p>
               </div>
-              <div>
-                <p className="text-xs font-medium uppercase text-slate-400">Location Address</p>
+
+              <div className="sm:col-span-2">
+                <p className="text-xs font-medium uppercase text-slate-400">
+                  Location Address &amp; Coordinates
+                </p>
                 <p className="mt-1 text-sm text-slate-700">
                   {complaint.address || 'Not provided'}
                 </p>
+                {typeof complaint.latitude === 'number' && typeof complaint.longitude === 'number' ? (
+                  <p className="mt-0.5 font-mono text-xs text-slate-500">
+                    GPS: {complaint.latitude.toFixed(6)}, {complaint.longitude.toFixed(6)}
+                  </p>
+                ) : null}
+              </div>
+            </div>
+
+            {/* AI Analysis Summary */}
+            <div className="rounded-xl border border-indigo-200/80 bg-indigo-50/40 p-4">
+              <p className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-indigo-900">
+                <Cpu className="h-4 w-4 text-indigo-600" />
+                AI Analysis Result
+              </p>
+              <div className="mt-2.5 grid gap-3 text-xs sm:grid-cols-4">
+                <div>
+                  <span className="text-slate-500">Predicted Severity</span>
+                  <p className="mt-0.5 font-semibold capitalize text-navy-900">
+                    {complaint.ai_severity ?? complaint.severity}
+                  </p>
+                </div>
+                <div>
+                  <span className="text-slate-500">AI Confidence</span>
+                  <p className="mt-0.5 font-semibold text-navy-900">
+                    {complaint.ai_confidence !== null && complaint.ai_confidence !== undefined
+                      ? `${Math.round(complaint.ai_confidence * 100)}%`
+                      : 'Pending AI scoring'}
+                  </p>
+                </div>
+                <div>
+                  <span className="text-slate-500">Risk Score</span>
+                  <p className="mt-0.5 font-semibold text-navy-900">
+                    {complaint.risk_score !== null && complaint.risk_score !== undefined
+                      ? `${Number(complaint.risk_score).toFixed(2)} / 1.00`
+                      : 'Pending risk check'}
+                  </p>
+                </div>
+                <div>
+                  <span className="text-slate-500">Verification</span>
+                  <p className="mt-0.5 font-semibold text-navy-900">
+                    {complaint.status === 'submitted' &&
+                    (complaint.ai_confidence === null || complaint.ai_confidence === undefined)
+                      ? 'Pending manual / AI review'
+                      : 'Automated analysis recorded'}
+                  </p>
+                </div>
               </div>
             </div>
 
@@ -561,6 +837,57 @@ export function ComplaintDetailPage() {
               ))}
             </div>
           ) : null}
+        </CardContent>
+      </Card>
+
+      {/* Visual 8-Stage Complaint Progress Timeline */}
+      <Card>
+        <CardHeader className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <CardTitle className="flex items-center gap-2">
+              <CheckCircle2 className="h-4 w-4 text-teal-600" />
+              Complaint Progress Stages
+            </CardTitle>
+            <CardDescription>
+              Real-time 8-stage workflow tracker from submission through verified closure.
+            </CardDescription>
+          </div>
+          <Button variant="outline" size="sm" onClick={refetch}>
+            <RefreshCw className="h-3.5 w-3.5" />
+            Refresh Status
+          </Button>
+        </CardHeader>
+        <CardContent>
+          <ol className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            {progressStages.map((stage, index) => (
+              <li
+                key={stage.key}
+                className={`rounded-xl border p-3 text-xs ${
+                  stage.completed
+                    ? 'border-emerald-200 bg-emerald-50/50'
+                    : stage.current
+                      ? 'border-teal-300 bg-teal-50/60 ring-1 ring-teal-300'
+                      : 'border-slate-200 bg-slate-50/60'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-navy-900">
+                    {index + 1}. {stage.label}
+                  </span>
+                  {stage.completed ? (
+                    <Badge variant="success">Done</Badge>
+                  ) : stage.current ? (
+                    <Badge variant="teal">Current</Badge>
+                  ) : (
+                    <Badge variant="outline">Pending</Badge>
+                  )}
+                </div>
+                <p className="mt-1.5 text-[11px] text-slate-500">
+                  {stage.timestamp ? formatDateTime(stage.timestamp) : 'Awaiting milestone'}
+                </p>
+              </li>
+            ))}
+          </ol>
         </CardContent>
       </Card>
 

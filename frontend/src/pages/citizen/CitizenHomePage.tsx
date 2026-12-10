@@ -7,7 +7,7 @@ import {
   MapPin,
   RefreshCw,
 } from 'lucide-react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { EmptyState } from '@/components/common/EmptyState';
 import { ErrorState } from '@/components/common/ErrorState';
 import { LoadingState } from '@/components/common/LoadingState';
@@ -27,6 +27,7 @@ const PENDING_STATUSES = ['submitted', 'triaged', 'assigned', 'on_hold', 'escala
 
 export function CitizenHomePage() {
   const { profile } = useAuth();
+  const navigate = useNavigate();
   const userId = profile?.id;
 
   const complaintsQuery = useCallback(
@@ -263,22 +264,39 @@ export function CitizenHomePage() {
             ) : (
               <ul className="space-y-2.5">
                 {notifications.slice(0, 5).map((notif) => (
-                  <li
-                    key={notif.id}
-                    className={`rounded-lg border p-3 text-xs ${
-                      notif.is_read
-                        ? 'border-slate-200 bg-white'
-                        : 'border-teal-200 bg-teal-50/50'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <p className="font-semibold text-navy-900">{notif.title}</p>
-                      {!notif.is_read ? <Badge variant="teal">New</Badge> : null}
-                    </div>
-                    <p className="mt-1 text-slate-600">{notif.message}</p>
-                    <p className="mt-1 text-[11px] text-slate-400">
-                      {formatDateTime(notif.created_at)}
-                    </p>
+                  <li key={notif.id}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!notif.is_read && notificationService.markAsRead) {
+                          setNotifsData((prev) =>
+                            (prev ?? []).map((item) =>
+                              item.id === notif.id ? { ...item, is_read: true } : item,
+                            ),
+                          );
+                          void notificationService.markAsRead(notif.id);
+                        }
+                        if (notif.complaint_id) {
+                          navigate(`/citizen/complaints/${notif.complaint_id}`);
+                        } else {
+                          navigate('/notifications');
+                        }
+                      }}
+                      className={`w-full cursor-pointer rounded-lg border p-3 text-left text-xs transition-colors hover:border-teal-300 ${
+                        notif.is_read
+                          ? 'border-slate-200 bg-white'
+                          : 'border-teal-200 bg-teal-50/50'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="font-semibold text-navy-900">{notif.title}</p>
+                        {!notif.is_read ? <Badge variant="teal">New</Badge> : null}
+                      </div>
+                      <p className="mt-1 text-slate-600">{notif.message}</p>
+                      <p className="mt-1 text-[11px] text-slate-400">
+                        {formatDateTime(notif.created_at)}
+                      </p>
+                    </button>
                   </li>
                 ))}
               </ul>

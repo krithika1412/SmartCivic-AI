@@ -9,11 +9,15 @@ services:
     healthCheckPath: /health
     autoDeploy: true
     envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.11
       - key: APP_ENV
         value: production
       - key: MODEL_PATH
         value: app/ml/artifacts/civic_tfidf_model.joblib
       - key: ALLOWED_ORIGINS
+        sync: false
+      - key: ALLOWED_ORIGIN_REGEX
         sync: false
       - key: SUPABASE_URL
         sync: false

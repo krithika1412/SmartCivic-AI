@@ -1,6 +1,8 @@
 # Dependencies
 node_modules/
 .venv/
+.venv_train/
+training_data/
 __pycache__/
 *.py[cod]
 

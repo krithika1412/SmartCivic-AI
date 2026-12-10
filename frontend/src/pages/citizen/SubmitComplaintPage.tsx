@@ -99,11 +99,19 @@ export function SubmitComplaintPage() {
   const [isDragging, setIsDragging] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // Step 2: Location (GPS optional)
+  // Step 2: Location (Option A: Live GPS or Option B: Manual Search / Map Pin / Ward)
+  const [locationMode, setLocationMode] = useState<'live' | 'manual'>('live');
   const [latitude, setLatitude] = useState<number | null>(null);
   const [longitude, setLongitude] = useState<number | null>(null);
   const [city, setCity] = useState('');
   const [address, setAddress] = useState('');
+  const [detectedAddressDetails, setDetectedAddressDetails] = useState<{
+    street?: string | null;
+    area?: string | null;
+    city?: string | null;
+    district?: string | null;
+    state?: string | null;
+  } | null>(null);
   const [selectedZoneId, setSelectedZoneId] = useState('');
   const [selectedWardId, setSelectedWardId] = useState('');
   const [locationSearchQuery, setLocationSearchQuery] = useState('');
@@ -113,6 +121,7 @@ export function SubmitComplaintPage() {
   const [isLocating, setIsLocating] = useState(false);
   const [isGeocoding, setIsGeocoding] = useState(false);
   const [locationHint, setLocationHint] = useState<string | null>(null);
+  const [geocodeWarning, setGeocodeWarning] = useState<string | null>(null);
 
   // Step 3: Duplicate Check
   const [duplicateCheck, setDuplicateCheck] = useState<DuplicateCheckResult | null>(null);
@@ -123,6 +132,7 @@ export function SubmitComplaintPage() {
 
   // Step 4: Submission & AI Pipeline Status
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const isSubmittingRef = useRef(false);
   const [submissionError, setSubmissionError] = useState<string | null>(null);
   const [createdComplaint, setCreatedComplaint] = useState<Complaint | null>(null);
   const [uploadedCount, setUploadedCount] = useState(0);
@@ -219,6 +229,7 @@ export function SubmitComplaintPage() {
   const applyCoordinates = async (lat: number, lng: number) => {
     setLatitude(Number(lat.toFixed(6)));
     setLongitude(Number(lng.toFixed(6)));
+    setGeocodeWarning(null);
     setIsGeocoding(true);
     const [geo, resolution] = await Promise.all([
       locationService.reverseGeocode(lat, lng),
@@ -228,9 +239,24 @@ export function SubmitComplaintPage() {
 
     if (geo.address) {
       setAddress(geo.address);
+    } else {
+      setGeocodeWarning(
+        'Reverse geocoding could not resolve a street address for these coordinates. Keep your pinned coordinates and enter street/city details manually below.',
+      );
     }
     if (geo.city) {
       setCity(geo.city);
+    }
+    if (geo.street || geo.area || geo.city || geo.district || geo.state) {
+      setDetectedAddressDetails({
+        street: geo.street,
+        area: geo.area,
+        city: geo.city,
+        district: geo.district,
+        state: geo.state,
+      });
+    } else {
+      setDetectedAddressDetails(null);
     }
 
     setWardResolution(resolution);
@@ -239,19 +265,26 @@ export function SubmitComplaintPage() {
       setSelectedZoneId(resolution.zoneId);
       setLocationHint(null);
     } else if (!resolution.verified) {
+      setSelectedWardId('');
+      setSelectedZoneId('');
       setLocationHint(resolution.message);
     }
   };
 
   const handleUseCurrentGps = async () => {
+    setLocationMode('live');
     setIsLocating(true);
     setLocationHint(null);
+    setGeocodeWarning(null);
     const capture = await locationService.captureBrowserLocation();
     setIsLocating(false);
 
     if (capture.error || capture.latitude === null || capture.longitude === null) {
       const msg = capture.error ?? 'Unable to acquire GPS fix.';
       setLocationHint(msg);
+      if (capture.permissionDenied) {
+        setLocationMode('manual');
+      }
       toast.warning(msg);
       return;
     }
@@ -288,12 +321,15 @@ export function SubmitComplaintPage() {
   }, [address, city]);
 
   const validateStep1 = (): boolean => {
-    if (title.trim().length < 4) {
-      toast.error('Please enter a descriptive complaint title (at least 4 characters).');
+    const hasDescription = description.trim().length >= 5;
+    const hasImages = images.length > 0;
+
+    if (!hasDescription && !hasImages) {
+      toast.error('Provide a detailed description (min 5 characters) or upload at least one photo.');
       return false;
     }
-    if (description.trim().length < 10) {
-      toast.error('Please describe the issue in detail (at least 10 characters).');
+    if (hasDescription && description.trim().length < 10 && !hasImages) {
+      toast.error('Please describe the issue in detail (at least 10 characters) or attach an image.');
       return false;
     }
     return true;
@@ -335,11 +371,15 @@ export function SubmitComplaintPage() {
   };
 
   const runDuplicateCheck = async () => {
+    if (description.trim().length < 5) {
+      setDuplicateCheck(null);
+      return;
+    }
     setIsCheckingDuplicates(true);
     setDuplicateDismissed(false);
     const res = await duplicateService.checkDuplicates(
       {
-        title: title.trim(),
+        title: title.trim() || 'Visual civic issue report',
         description: description.trim(),
         category: selectedCategory || nlpAnalysis?.predicted_category || undefined,
         subcategory: selectedSubcategory || nlpAnalysis?.predicted_subcategory || undefined,
@@ -388,78 +428,118 @@ export function SubmitComplaintPage() {
   };
 
   const handleSubmitComplaint = async () => {
+    if (isSubmittingRef.current) return;
     if (!profile?.id) {
       toast.error('You must be signed in to submit a complaint.');
       return;
     }
 
+    isSubmittingRef.current = true;
     setStep(4);
     setIsSubmitting(true);
     setSubmissionError(null);
     setPipelineWarning(null);
     setUploadedCount(0);
 
-    // 1. Save complaint to Supabase (status/severity/department/officer controlled server-side)
-    const createRes = await complaintService.createComplaint({
-      citizen_id: profile.id,
-      title: title.trim(),
-      description: description.trim(),
-      category: selectedCategory || 'Pending AI',
-      subcategory: selectedSubcategory || null,
-      latitude,
-      longitude,
-      address: combinedAddress,
-      ward_id: selectedWardId || null,
-      zone_id: selectedZoneId || null,
-    });
+    try {
+      const resolvedTitle =
+        title.trim() ||
+        (description.trim()
+          ? description.trim().slice(0, 80)
+          : 'Photo-reported civic issue');
 
-    if (createRes.error || !createRes.data) {
-      setIsSubmitting(false);
-      const errMsg = createRes.error ?? 'Failed to save complaint to Supabase.';
-      setSubmissionError(errMsg);
-      toast.error(errMsg);
-      return;
-    }
-
-    const savedComplaint = createRes.data;
-    setCreatedComplaint(savedComplaint);
-
-    // 2. Upload images to Supabase Storage & link complaint_media rows
-    let successUploads = 0;
-    for (const img of images) {
-      const uploadRes = await complaintService.uploadComplaintImage(
-        profile.id,
-        savedComplaint.id,
-        img.file,
-      );
-      if (uploadRes.error) {
-        toast.warning(`Image "${img.file.name}" failed to upload: ${uploadRes.error}`);
-      } else {
-        successUploads += 1;
+      // Run CV analysis automatically on image submissions if user has not previewed CV yet
+      let activeImageAnalysis = imageAnalysis;
+      if (images.length > 0 && !activeImageAnalysis) {
+        const cvRes = await aiAnalysisService.analyzeImages(images.map((item) => item.file));
+        if (cvRes.data) {
+          activeImageAnalysis = cvRes.data;
+          setImageAnalysis(cvRes.data);
+        }
       }
-    }
-    setUploadedCount(successUploads);
 
-    // 3. Trigger AI analysis, ward/zone identification & department routing on FastAPI
-    if (session?.access_token) {
-      const triageRes = await complaintService.processComplaintPipeline(
-        savedComplaint.id,
-        session.access_token,
-      );
-      if (triageRes.error || !triageRes.data) {
-        setPipelineWarning(
-          triageRes.error ??
-            'Complaint saved, but automated AI triage service is currently unreachable.',
+      // 1. Save complaint to Supabase (status/severity/department/officer controlled server-side)
+      const createRes = await complaintService.createComplaint({
+        citizen_id: profile.id,
+        title: resolvedTitle,
+        description: description.trim(),
+        category: selectedCategory || 'Pending AI',
+        subcategory: selectedSubcategory || null,
+        latitude,
+        longitude,
+        address: combinedAddress,
+        ward_id: selectedWardId || null,
+        zone_id: selectedZoneId || null,
+      });
+
+      if (createRes.error || !createRes.data) {
+        const errMsg = createRes.error ?? 'Failed to save complaint to Supabase.';
+        setSubmissionError(errMsg);
+        toast.error(errMsg);
+        return;
+      }
+
+      const savedComplaint = createRes.data;
+      setCreatedComplaint(savedComplaint);
+
+      // 2. Upload images to Supabase Storage & link complaint_media rows
+      let successUploads = 0;
+      for (const img of images) {
+        const uploadRes = await complaintService.uploadComplaintImage(
+          profile.id,
+          savedComplaint.id,
+          img.file,
         );
-      } else {
-        setPipelineResult(triageRes.data);
+        if (uploadRes.error) {
+          toast.warning(`Image "${img.file.name}" failed to upload: ${uploadRes.error}`);
+        } else {
+          successUploads += 1;
+        }
       }
-    } else {
-      setPipelineWarning('Complaint saved; AI triage skipped without active session token.');
-    }
+      setUploadedCount(successUploads);
 
-    setIsSubmitting(false);
-    toast.success(`Complaint ${savedComplaint.complaint_number} submitted successfully!`);
+      // 3. Trigger AI analysis, ward/zone identification & department routing on FastAPI
+      if (session?.access_token) {
+        const shouldSendImageEvidence =
+          Boolean(activeImageAnalysis) &&
+          (!description.trim() ||
+            activeImageAnalysis?.predicted_image_category !== 'Uncertain');
+        const imageEvidencePayload =
+          shouldSendImageEvidence && activeImageAnalysis
+            ? {
+                image_category: activeImageAnalysis.predicted_image_category,
+                image_confidence: activeImageAnalysis.image_confidence,
+                visible_damage_indicators: activeImageAnalysis.visible_damage_indicators,
+                image_usable_count: activeImageAnalysis.usable_images,
+              }
+            : undefined;
+        const triageRes = imageEvidencePayload
+          ? await complaintService.processComplaintPipeline(
+              savedComplaint.id,
+              session.access_token,
+              imageEvidencePayload,
+            )
+          : await complaintService.processComplaintPipeline(
+              savedComplaint.id,
+              session.access_token,
+            );
+        if (triageRes.error || !triageRes.data) {
+          setPipelineWarning(
+            triageRes.error ??
+              'Complaint saved, but automated AI triage service is currently unreachable.',
+          );
+        } else {
+          setPipelineResult(triageRes.data);
+        }
+      } else {
+        setPipelineWarning('Complaint saved; AI triage skipped without active session token.');
+      }
+
+      toast.success(`Complaint ${savedComplaint.complaint_number} submitted successfully!`);
+    } finally {
+      isSubmittingRef.current = false;
+      setIsSubmitting(false);
+    }
   };
 
   return (
@@ -527,9 +607,8 @@ export function SubmitComplaintPage() {
                 id="complaint-title"
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                placeholder="e.g. Deep pothole near Metro Gate 2"
+                placeholder="e.g. Deep pothole near Metro Gate 2 (optional for image-only)"
                 maxLength={180}
-                required
               />
             </div>
 
@@ -540,10 +619,12 @@ export function SubmitComplaintPage() {
                 rows={4}
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
-                placeholder="Describe what happened, landmark details, and any safety hazards..."
+                placeholder="Describe what happened, landmark details, and any safety hazards — or leave blank if uploading evidence photos below..."
                 className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
-                required
               />
+              <p className="text-xs text-slate-500">
+                Optional when uploading evidence photos below (text-only, image-only, or both are supported).
+              </p>
             </div>
 
             <div className="grid gap-4 sm:grid-cols-2">
@@ -609,13 +690,29 @@ export function SubmitComplaintPage() {
                   onClick={() => void handleAnalyzeText()}
                   disabled={isAnalyzingText}
                 >
-                  <Cpu className="h-3.5 w-3.5" />
+                  {isAnalyzingText ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-teal-600" />
+                  ) : (
+                    <Cpu className="h-3.5 w-3.5" />
+                  )}
                   {isAnalyzingText ? 'Analyzing Text...' : 'Analyze with AI'}
                 </Button>
               </div>
 
+              {isAnalyzingText ? (
+                <div className="flex items-center gap-2 rounded-lg border border-teal-100 bg-white px-3 py-2 text-xs text-teal-800">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-teal-600" />
+                  Running SmartCivic NLP classification on your complaint text...
+                </div>
+              ) : null}
+
               {nlpError ? (
-                <p className="text-xs text-amber-800">{nlpError}</p>
+                <div
+                  role="alert"
+                  className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900"
+                >
+                  {nlpError}
+                </div>
               ) : null}
 
               {nlpAnalysis ? (
@@ -746,13 +843,29 @@ export function SubmitComplaintPage() {
                         onClick={() => void handleAnalyzeImages()}
                         disabled={isAnalyzingImages}
                       >
-                        <Cpu className="h-3.5 w-3.5" />
+                        {isAnalyzingImages ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Cpu className="h-3.5 w-3.5" />
+                        )}
                         {isAnalyzingImages ? 'Inspecting Photos...' : 'Analyze Photos with CV'}
                       </Button>
                     </div>
 
+                    {isAnalyzingImages ? (
+                      <div className="flex items-center gap-2 rounded-lg border border-teal-100 bg-white px-3 py-2 text-xs text-teal-800">
+                        <Loader2 className="h-3.5 w-3.5 animate-spin text-teal-600" />
+                        Inspecting uploaded photo evidence with SmartCivic OpenCV service...
+                      </div>
+                    ) : null}
+
                     {imageAnalysisError ? (
-                      <p className="text-xs text-amber-800">{imageAnalysisError}</p>
+                      <div
+                        role="alert"
+                        className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900"
+                      >
+                        {imageAnalysisError}
+                      </div>
                     ) : null}
 
                     {imageAnalysis ? (
@@ -825,95 +938,147 @@ export function SubmitComplaintPage() {
           <CardHeader>
             <CardTitle>Step 2: Incident Location</CardTitle>
             <CardDescription>
-              Use your device GPS, click or drag the marker on OpenStreetMap, or manually select
-              your city, zone, and ward. GPS is optional.
+              Choose Option A (Live GPS Location) or Option B (Manual Address Search &amp; Interactive
+              Map Pin). Both methods verify your ward &amp; zone against official GeoJSON boundaries.
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-5">
-            {/* Location Search */}
-            <div className="space-y-2">
-              <Label htmlFor="location-search">Search Address or Landmark</Label>
-              <div className="flex gap-2">
-                <div className="relative flex-1">
-                  <Search className="pointer-events-none absolute top-3 left-3 h-4 w-4 text-slate-400" />
-                  <Input
-                    id="location-search"
-                    value={locationSearchQuery}
-                    onChange={(e) => setLocationSearchQuery(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        void handleSearchLocation();
-                      }
-                    }}
-                    placeholder="Search street, intersection, landmark, or neighborhood..."
-                    className="pl-9"
-                  />
-                </div>
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => void handleSearchLocation()}
-                  disabled={isSearchingLocation}
-                >
-                  {isSearchingLocation ? 'Searching...' : 'Search'}
-                </Button>
-              </div>
-              {locationResults.length > 0 ? (
-                <ul className="divide-y divide-slate-100 rounded-lg border border-slate-200 bg-white text-xs shadow-xs">
-                  {locationResults.map((item, idx) => (
-                    <li key={`${item.latitude}-${item.longitude}-${idx}`}>
-                      <button
-                        type="button"
-                        onClick={() => void handlePickSearchResult(item)}
-                        className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left hover:bg-slate-50 cursor-pointer"
-                      >
-                        <span className="truncate font-medium text-navy-900">
-                          {item.displayName}
-                        </span>
-                        <span className="shrink-0 font-mono text-[11px] text-slate-400">
-                          {item.latitude.toFixed(4)}, {item.longitude.toFixed(4)}
-                        </span>
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              ) : null}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-3">
-              <Button
-                type="button"
-                variant="primary"
-                size="sm"
-                onClick={() => void handleUseCurrentGps()}
-                disabled={isLocating}
+            {/* Two explicit location selection cards (Option A & Option B) */}
+            <div className="grid gap-4 md:grid-cols-2">
+              <div
+                onClick={() => setLocationMode('live')}
+                className={`rounded-xl border p-4 transition-colors ${
+                  locationMode === 'live'
+                    ? 'border-teal-500 bg-teal-50/40'
+                    : 'border-slate-200 bg-slate-50/50'
+                }`}
               >
-                <Compass className="h-4 w-4" />
-                {isLocating ? 'Acquiring GPS...' : 'Use Current GPS Location'}
-              </Button>
-              {latitude !== null && longitude !== null ? (
-                <>
-                  <Badge variant="teal">
-                    <MapPin className="h-3 w-3" />
-                    {latitude.toFixed(5)}, {longitude.toFixed(5)}
-                  </Badge>
+                <p className="text-xs font-semibold uppercase tracking-wide text-teal-700">
+                  Option A: Use Live Location
+                </p>
+                <p className="mt-1 text-xs text-slate-600">
+                  Request browser GPS permission to detect coordinates, resolve your street address,
+                  and match ward/zone boundaries. You can still drag the map pin to adjust.
+                </p>
+                <div className="mt-3 flex flex-wrap items-center gap-2">
                   <Button
                     type="button"
-                    variant="ghost"
+                    variant="primary"
                     size="sm"
-                    onClick={() => {
-                      setLatitude(null);
-                      setLongitude(null);
-                      setWardResolution(null);
-                    }}
+                    onClick={() => void handleUseCurrentGps()}
+                    disabled={isLocating}
                   >
-                    Clear Pin
+                    {isLocating ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Compass className="h-4 w-4" />
+                    )}
+                    {isLocating ? 'Acquiring GPS...' : 'Use My Current Location'}
                   </Button>
-                </>
+                  {latitude !== null && longitude !== null ? (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => {
+                        setLatitude(null);
+                        setLongitude(null);
+                        setWardResolution(null);
+                        setGeocodeWarning(null);
+                      }}
+                    >
+                      Clear Pin
+                    </Button>
+                  ) : null}
+                </div>
+              </div>
+
+              <div
+                onClick={() => setLocationMode('manual')}
+                className={`rounded-xl border p-4 transition-colors ${
+                  locationMode === 'manual'
+                    ? 'border-teal-500 bg-teal-50/40'
+                    : 'border-slate-200 bg-slate-50/50'
+                }`}
+              >
+                <p className="text-xs font-semibold uppercase tracking-wide text-navy-900">
+                  Option B: Select Location Manually
+                </p>
+                <p className="mt-1 text-xs text-slate-600">
+                  Search a landmark/street below, click or drag the marker on the map, or enter
+                  your address and ward manually.
+                </p>
+                <div className="mt-3 space-y-2">
+                  <Label htmlFor="location-search" className="text-xs">
+                    Search Address or Landmark
+                  </Label>
+                  <div className="flex gap-2">
+                    <div className="relative flex-1">
+                      <Search className="pointer-events-none absolute top-3 left-3 h-4 w-4 text-slate-400" />
+                      <Input
+                        id="location-search"
+                        value={locationSearchQuery}
+                        onChange={(e) => {
+                          setLocationMode('manual');
+                          setLocationSearchQuery(e.target.value);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            void handleSearchLocation();
+                          }
+                        }}
+                        placeholder="Search street, intersection, or landmark..."
+                        className="pl-9"
+                      />
+                    </div>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => void handleSearchLocation()}
+                      disabled={isSearchingLocation}
+                    >
+                      {isSearchingLocation ? 'Searching...' : 'Search'}
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {locationResults.length > 0 ? (
+              <ul className="divide-y divide-slate-100 rounded-lg border border-slate-200 bg-white text-xs shadow-xs">
+                {locationResults.map((item, idx) => (
+                  <li key={`${item.latitude}-${item.longitude}-${idx}`}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLocationMode('manual');
+                        void handlePickSearchResult(item);
+                      }}
+                      className="flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left hover:bg-slate-50"
+                    >
+                      <span className="truncate font-medium text-navy-900">
+                        {item.displayName}
+                      </span>
+                      <span className="shrink-0 font-mono text-[11px] text-slate-400">
+                        {item.latitude.toFixed(4)}, {item.longitude.toFixed(4)}
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+
+            <div className="flex flex-wrap items-center gap-3">
+              {latitude !== null && longitude !== null ? (
+                <Badge variant="teal">
+                  <MapPin className="h-3 w-3" />
+                  {latitude.toFixed(5)}, {longitude.toFixed(5)}
+                </Badge>
               ) : (
                 <span className="text-xs text-slate-500">
-                  No GPS pin set (click map to drop pin, or fill manual zone/ward below).
+                  No GPS coordinates pinned yet (use Option A above, search, click map, or fill
+                  manual zone/ward below).
                 </span>
               )}
               {isGeocoding ? (
@@ -923,6 +1088,15 @@ export function SubmitComplaintPage() {
                 </span>
               ) : null}
             </div>
+
+            {geocodeWarning ? (
+              <div
+                role="status"
+                className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900"
+              >
+                {geocodeWarning}
+              </div>
+            ) : null}
 
             {wardResolution ? (
               <div
@@ -935,9 +1109,36 @@ export function SubmitComplaintPage() {
                 <span className="font-semibold">
                   {wardResolution.verified
                     ? `GIS Ward Verified (${wardResolution.wardCode} — ${wardResolution.wardName}, ${wardResolution.zoneName ?? ''})`
-                    : 'Location Unverified — Manual Ward Selection / Staff Verification'}
+                    : wardResolution.status === 'unverified_no_boundaries'
+                      ? 'Ward identification pending — Manual Ward Selection Available'
+                      : 'Location Unverified — Manual Ward Selection / Staff Verification'}
                 </span>
                 <p className="mt-0.5">{wardResolution.message}</p>
+              </div>
+            ) : null}
+
+            {detectedAddressDetails ? (
+              <div className="grid gap-2 rounded-lg border border-slate-200 bg-slate-50/80 p-3 text-xs sm:grid-cols-3 lg:grid-cols-5">
+                <div>
+                  <span className="font-semibold text-slate-500">Street / Road:</span>{' '}
+                  <span className="text-navy-900">{detectedAddressDetails.street || '—'}</span>
+                </div>
+                <div>
+                  <span className="font-semibold text-slate-500">Area / Locality:</span>{' '}
+                  <span className="text-navy-900">{detectedAddressDetails.area || '—'}</span>
+                </div>
+                <div>
+                  <span className="font-semibold text-slate-500">City / Municipality:</span>{' '}
+                  <span className="text-navy-900">{detectedAddressDetails.city || '—'}</span>
+                </div>
+                <div>
+                  <span className="font-semibold text-slate-500">District:</span>{' '}
+                  <span className="text-navy-900">{detectedAddressDetails.district || '—'}</span>
+                </div>
+                <div>
+                  <span className="font-semibold text-slate-500">State:</span>{' '}
+                  <span className="text-navy-900">{detectedAddressDetails.state || '—'}</span>
+                </div>
               </div>
             ) : null}
 
@@ -1141,11 +1342,15 @@ export function SubmitComplaintPage() {
             <div className="grid gap-4 rounded-xl border border-slate-200 bg-slate-50/70 p-4 sm:grid-cols-2">
               <div className="sm:col-span-2">
                 <p className="text-xs font-medium uppercase text-slate-400">Title</p>
-                <p className="mt-1 text-base font-semibold text-navy-900">{title}</p>
+                <p className="mt-1 text-base font-semibold text-navy-900">
+                  {title.trim() || 'Civic Issue Report (Visual Evidence)'}
+                </p>
               </div>
               <div className="sm:col-span-2">
                 <p className="text-xs font-medium uppercase text-slate-400">Description</p>
-                <p className="mt-1 whitespace-pre-line text-sm text-slate-700">{description}</p>
+                <p className="mt-1 whitespace-pre-line text-sm text-slate-700">
+                  {description.trim() || 'Image-only submission (no text description provided)'}
+                </p>
               </div>
               <div>
                 <p className="text-xs font-medium uppercase text-slate-400">Selected Category</p>
@@ -1167,6 +1372,37 @@ export function SubmitComplaintPage() {
                   {selectedWard ? ` • ${selectedWard.ward_number} (${selectedWard.ward_name})` : ''}
                 </p>
               </div>
+              {nlpAnalysis || imageAnalysis ? (
+                <div className="grid gap-3 rounded-lg border border-slate-200 bg-white p-3 text-xs sm:col-span-2 sm:grid-cols-2">
+                  <div>
+                    <p className="font-semibold uppercase text-slate-400">Text NLP Preview</p>
+                    {nlpAnalysis ? (
+                      <p className="mt-1 text-navy-900">
+                        <span className="font-semibold">{nlpAnalysis.predicted_category}</span> •{' '}
+                        {nlpAnalysis.predicted_subcategory} (
+                        {Math.round(nlpAnalysis.confidence * 100)}% confidence)
+                      </p>
+                    ) : (
+                      <p className="mt-1 text-slate-500">Not run in Step 1 (runs automatically on submit if text provided).</p>
+                    )}
+                  </div>
+                  <div>
+                    <p className="font-semibold uppercase text-slate-400">Image CV Preview</p>
+                    {imageAnalysis ? (
+                      <p className="mt-1 text-navy-900">
+                        <span className="font-semibold">{imageAnalysis.predicted_image_category}</span>{' '}
+                        (
+                        {imageAnalysis.image_confidence !== null
+                          ? `${Math.round(imageAnalysis.image_confidence * 100)}% confidence`
+                          : 'Uncertain — OpenCV quality/feature indicators only'}
+                        )
+                      </p>
+                    ) : (
+                      <p className="mt-1 text-slate-500">No photo CV preview run.</p>
+                    )}
+                  </div>
+                </div>
+              ) : null}
             </div>
 
             <div>
@@ -1273,36 +1509,61 @@ export function SubmitComplaintPage() {
                 </div>
 
                 {pipelineResult ? (
-                  <div className="grid gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4 sm:grid-cols-2 lg:grid-cols-4">
-                    <div>
-                      <p className="text-xs font-medium uppercase text-slate-400">AI Category</p>
-                      <p className="mt-1 text-sm font-semibold text-navy-900">
-                        {pipelineResult.category}
-                      </p>
+                  <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-4">
+                    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                      <div>
+                        <p className="text-xs font-medium uppercase text-slate-400">AI Category</p>
+                        <p className="mt-1 text-sm font-semibold text-navy-900">
+                          {pipelineResult.category}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-xs font-medium uppercase text-slate-400">Priority</p>
+                        <p className="mt-1 text-sm font-semibold text-navy-900">
+                          {pipelineResult.severity}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-xs font-medium uppercase text-slate-400">Ward / Zone</p>
+                        <p className="mt-1 text-sm font-semibold text-navy-900">
+                          {pipelineResult.ward_code || 'Pending'}{' '}
+                          {pipelineResult.zone_code ? `(${pipelineResult.zone_code})` : ''}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-xs font-medium uppercase text-slate-400">
+                          Assigned Department
+                        </p>
+                        <p className="mt-1 text-sm font-semibold text-teal-700">
+                          {pipelineResult.assigned_department_name ||
+                            pipelineResult.assigned_department_code ||
+                            'Queued for routing'}
+                        </p>
+                      </div>
                     </div>
-                    <div>
-                      <p className="text-xs font-medium uppercase text-slate-400">Priority</p>
-                      <p className="mt-1 text-sm font-semibold text-navy-900">
-                        {pipelineResult.severity}
-                      </p>
-                    </div>
-                    <div>
-                      <p className="text-xs font-medium uppercase text-slate-400">Ward / Zone</p>
-                      <p className="mt-1 text-sm font-semibold text-navy-900">
-                        {pipelineResult.ward_code || 'Pending'}{' '}
-                        {pipelineResult.zone_code ? `(${pipelineResult.zone_code})` : ''}
-                      </p>
-                    </div>
-                    <div>
-                      <p className="text-xs font-medium uppercase text-slate-400">
-                        Assigned Department
-                      </p>
-                      <p className="mt-1 text-sm font-semibold text-teal-700">
-                        {pipelineResult.assigned_department_name ||
-                          pipelineResult.assigned_department_code ||
-                          'Queued for routing'}
-                      </p>
-                    </div>
+                    {(pipelineResult.text_predicted_category ||
+                      pipelineResult.image_predicted_category) ? (
+                      <div className="grid gap-2 border-t border-slate-200 pt-2.5 text-xs text-slate-600 sm:grid-cols-2">
+                        {pipelineResult.text_predicted_category ? (
+                          <div>
+                            <span className="font-semibold text-slate-700">Text NLP:</span>{' '}
+                            {pipelineResult.text_predicted_category}
+                            {typeof pipelineResult.text_confidence === 'number'
+                              ? ` (${Math.round(pipelineResult.text_confidence * 100)}%)`
+                              : ''}
+                          </div>
+                        ) : null}
+                        {pipelineResult.image_predicted_category ? (
+                          <div>
+                            <span className="font-semibold text-slate-700">Image CV:</span>{' '}
+                            {pipelineResult.image_predicted_category}
+                            {typeof pipelineResult.image_confidence === 'number'
+                              ? ` (${Math.round(pipelineResult.image_confidence * 100)}%)`
+                              : ' (Uncertain — manual/text used)'}
+                          </div>
+                        ) : null}
+                      </div>
+                    ) : null}
                   </div>
                 ) : pipelineWarning ? (
                   <div className="flex items-start gap-2.5 rounded-lg border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-900">

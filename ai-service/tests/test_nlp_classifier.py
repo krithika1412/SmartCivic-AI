@@ -75,6 +75,7 @@ class NlpClassificationEndpointTests(unittest.TestCase):
             ("Traffic and road obstructions", "Traffic signal malfunctioning", "Intersection traffic lights off causing gridlock and missing sign."),
             ("Public property damage", "Vandalized bus shelter", "Shattered glass and graffiti covering municipal bus stop."),
             ("Parks and public spaces", "Fallen tree in park", "Uprooted tree and broken bench blocking park jogging track."),
+            ("Pollution", "Toxic black smoke from waste burning", "Thick chemical exhaust and severe air pollution near homes."),
         ]
 
         for expected_category, title, description in cases:
@@ -127,6 +128,36 @@ class NlpClassificationEndpointTests(unittest.TestCase):
         self.assertEqual(body["model_type"], "stub_replaceable_model")
         self.assertEqual(body["predicted_category"], "Streetlights")
         self.assertEqual(body["confidence"], 0.91)
+
+    def test_handles_typos_short_descriptions_and_pollution_subcategories(self) -> None:
+        cases = [
+            ("Roads and potholes", "Big pothol on rod", "Cracked asphalt potholes breaking cars."),
+            ("Garbage and waste management", "Garbag overflow", "Trash bins not collectd in ward 3."),
+            ("Water supply", "No watr supply", "Dry taps without drinking water pressure."),
+            ("Streetlights", "Streatlight out", "Lamp post dark at night near cross road."),
+            ("Drainage and sewage", "Blockd drian", "Overflowing sewag manhole on street."),
+            ("Pollution", "Air polution smok", "Factory smoke fumes polluting air quality."),
+            ("Pollution", "Water pollution in lake", "Industrial dye effluents polluting pond water."),
+            ("Pollution", "Loud DJ nois polution", "Deafening loudspeaker noise after midnight."),
+        ]
+        for expected_cat, title, desc in cases:
+            resp = self.client.post("/analyze-text", json={"title": title, "description": desc})
+            self.assertEqual(resp.status_code, 200)
+            body = resp.json()
+            self.assertEqual(body["predicted_category"], expected_cat, msg=f"Failed for {title}: {body}")
+            self.assertFalse(body["fallback_used"])
+            self.assertTrue(body["predicted_subcategory"])
+
+        pollution_sub_resp = self.client.post(
+            "/analyze-text",
+            json={
+                "title": "Deafening late night DJ noise",
+                "description": "Excessive decibel noise pollution shaking residential windows past midnight.",
+            },
+        )
+        self.assertEqual(pollution_sub_resp.status_code, 200)
+        self.assertEqual(pollution_sub_resp.json()["predicted_category"], "Pollution")
+        self.assertEqual(pollution_sub_resp.json()["predicted_subcategory"], "Noise pollution")
 
 
 if __name__ == "__main__":

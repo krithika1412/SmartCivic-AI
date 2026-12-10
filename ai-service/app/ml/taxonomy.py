@@ -131,11 +131,20 @@ CIVIC_TAXONOMY: Dict[str, CategoryDefinition] = {
         department_code="DEPT-ENV",
         legacy_db_category="Parks & Trees",
     ),
+    "Pollution": CategoryDefinition(
+        name="Pollution",
+        subcategories=[
+            "Air pollution",
+            "Water pollution",
+            "Noise pollution",
+        ],
+        department_code="DEPT-ENV",
+        legacy_db_category="Parks & Trees",
+    ),
     "Other civic issues": CategoryDefinition(
         name="Other civic issues",
         subcategories=[
             "General municipal inquiry",
-            "Noise or public nuisance complaint",
             "Unclassified multi-department issue",
             "Municipal service documentation request",
         ],

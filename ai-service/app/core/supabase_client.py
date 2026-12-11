@@ -100,6 +100,78 @@ class SupabaseBackendClient:
             response.raise_for_status()
             return response.json()
 
+    async def list_auth_users(self, *, per_page: int = 1000, max_pages: int = 5) -> list[dict[str, Any]]:
+        """List Supabase Auth users via the Admin API without exposing credentials."""
+        if not self.is_configured:
+            raise RuntimeError("Supabase backend credentials are not configured in ai-service/.env.")
+
+        collected: list[dict[str, Any]] = []
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            for page in range(1, max_pages + 1):
+                response = await client.get(
+                    f"{self.base_url}/auth/v1/admin/users",
+                    headers=self._headers(),
+                    params={"page": str(page), "per_page": str(per_page)},
+                )
+                response.raise_for_status()
+                payload = response.json()
+                users = payload.get("users", []) if isinstance(payload, dict) else []
+                collected.extend(users)
+                if len(users) < per_page:
+                    break
+        return collected
+
+    async def verify_password_login(self, *, email: str, password: str) -> Optional[dict[str, Any]]:
+        """Verify email/password login via Supabase Auth token endpoint without logging secrets."""
+        if not self.is_configured or not email or not password:
+            return None
+
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            response = await client.post(
+                f"{self.base_url}/auth/v1/token",
+                params={"grant_type": "password"},
+                headers={
+                    "apikey": self.service_key,
+                    "Content-Type": "application/json",
+                },
+                json={"email": email, "password": password},
+            )
+            if response.status_code != 200:
+                return None
+            return response.json()
+
+    async def select_with_user_token(
+        self,
+        table: str,
+        *,
+        access_token: str,
+        select_cols: str = "*",
+        filters: Optional[dict[str, str]] = None,
+        limit: Optional[int] = None,
+    ) -> list[dict[str, Any]]:
+        """Execute a PostgREST SELECT using a specific user's Bearer JWT to verify RLS permissions."""
+        if not self.is_configured or not access_token:
+            raise RuntimeError("Supabase URL/key and user access token are required.")
+
+        params: dict[str, str] = {"select": select_cols}
+        if filters:
+            params.update(filters)
+        if limit is not None:
+            params["limit"] = str(limit)
+
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            response = await client.get(
+                f"{self.base_url}/rest/v1/{table}",
+                headers={
+                    "apikey": self.service_key,
+                    "Authorization": f"Bearer {access_token}",
+                    "Content-Type": "application/json",
+                },
+                params=params,
+            )
+            response.raise_for_status()
+            return response.json()
+
     async def send_password_recovery(self, email: str) -> None:
         """Trigger a secure Supabase Auth password recovery email for a user."""
         if not self.is_configured:

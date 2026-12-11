@@ -169,6 +169,12 @@ export const SIDEBAR_NAV_ITEMS: NavItemConfig[] = [
     roles: ['admin'],
   },
   {
+    label: 'Test Credentials',
+    to: '/admin/test-credentials',
+    iconName: 'ShieldCheck',
+    roles: ['admin'],
+  },
+  {
     label: 'AI & SLA Settings',
     to: '/admin/ai-settings',
     iconName: 'ShieldCheck',

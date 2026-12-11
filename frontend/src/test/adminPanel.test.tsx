@@ -7,6 +7,7 @@ import { AuthContext, type AuthContextValue } from '@/contexts/AuthContext';
 import { AdminAiSettingsPage } from '@/pages/admin/AdminAiSettingsPage';
 import { AdminComplaintDetailPage } from '@/pages/admin/AdminComplaintDetailPage';
 import { AdminDashboardPage } from '@/pages/admin/AdminDashboardPage';
+import { AdminTestingCredentialsPage } from '@/pages/admin/AdminTestingCredentialsPage';
 import { AdminUsersPage } from '@/pages/admin/AdminUsersPage';
 import type { Complaint, Department, UserProfile, Zone } from '@/types';
 
@@ -36,6 +37,8 @@ const mockCreateStaffAccount = vi.fn();
 const mockPreviewBulkWardOfficers = vi.fn();
 const mockCreateBulkWardOfficers = vi.fn();
 const mockGetBulkOfficerVerificationReport = vi.fn();
+const mockPreviewTestCredentials = vi.fn();
+const mockCreateTestCredentials = vi.fn();
 const mockToggleOfficerActive = vi.fn();
 const mockResetUserAccess = vi.fn();
 const mockCorrectCategory = vi.fn();
@@ -48,6 +51,8 @@ vi.mock('@/services/adminService', () => ({
     createBulkWardOfficers: (...args: unknown[]) => mockCreateBulkWardOfficers(...args),
     getBulkOfficerVerificationReport: (...args: unknown[]) =>
       mockGetBulkOfficerVerificationReport(...args),
+    previewTestCredentials: (...args: unknown[]) => mockPreviewTestCredentials(...args),
+    createTestCredentials: (...args: unknown[]) => mockCreateTestCredentials(...args),
     toggleOfficerActive: (...args: unknown[]) => mockToggleOfficerActive(...args),
     resetUserAccess: (...args: unknown[]) => mockResetUserAccess(...args),
     correctComplaintCategory: (...args: unknown[]) => mockCorrectCategory(...args),
@@ -598,6 +603,159 @@ describe('AdminUsersPage', () => {
     expect(await screen.findByText('Created: 29')).toBeInTheDocument();
     expect(screen.getByText('Covered Mappings: 30 / 30')).toBeInTheDocument();
     expect(screen.getByText('Secure!BulkPass123')).toBeInTheDocument();
+  });
+});
+
+describe('AdminTestingCredentialsPage', () => {
+  it('previews officers & supervisors, requires confirmation, separates created vs existing, verifies login, and exports CSV', async () => {
+    mockPreviewTestCredentials.mockResolvedValue({
+      data: {
+        officers_found: 1,
+        supervisors_found: 0,
+        auth_users_checked: 3,
+        total_planned_accounts: 34,
+        will_create_count: 33,
+        existing_count: 1,
+        items: [
+          {
+            slot_key: 'existing:off-1',
+            role: 'officer',
+            email: 'existing.pwd@smartcivic.gov',
+            full_name: 'Existing PWD Officer',
+            designation: 'PWD Officer',
+            zone_id: 'z-central',
+            zone_code: 'ZN-CENTRAL',
+            zone_name: 'Central Civic Zone',
+            ward_id: 'w-01',
+            ward_number: 'W-01',
+            department_id: 'd-pwd',
+            department_code: 'DEPT-PWD',
+            department_name: 'Public Works',
+            is_active: true,
+            account_status: 'existing',
+            action: 'skip_existing',
+            reason: 'Pre-existing active staff account preserved.',
+          },
+          {
+            slot_key: 'supervisor:z-central',
+            role: 'supervisor',
+            email: 'supervisor.central@smartcivic.gov',
+            full_name: 'Central Civic Zone Supervisor',
+            designation: 'ZN-CENTRAL Zone Supervisor',
+            zone_id: 'z-central',
+            zone_code: 'ZN-CENTRAL',
+            zone_name: 'Central Civic Zone',
+            ward_id: null,
+            ward_number: null,
+            department_id: null,
+            department_code: 'ALL',
+            department_name: 'All Departments in Zone (Zone-Wide)',
+            is_active: true,
+            account_status: 'will_create',
+            action: 'create',
+          },
+        ],
+      },
+      error: null,
+    });
+
+    mockCreateTestCredentials.mockResolvedValue({
+      data: {
+        officers_found: 31,
+        supervisors_found: 3,
+        created_count: 33,
+        existing_count: 1,
+        failed_count: 0,
+        verified_login_count: 33,
+        results: [
+          {
+            slot_key: 'existing:off-1',
+            role: 'officer',
+            email: 'existing.pwd@smartcivic.gov',
+            full_name: 'Existing PWD Officer',
+            designation: 'PWD Officer',
+            zone_id: 'z-central',
+            zone_code: 'ZN-CENTRAL',
+            zone_name: 'Central Civic Zone',
+            ward_id: 'w-01',
+            ward_number: 'W-01',
+            department_id: 'd-pwd',
+            department_code: 'DEPT-PWD',
+            department_name: 'Public Works',
+            account_status: 'existing',
+            initial_password: null,
+            login_verified: null,
+            permission_verified: null,
+            detail: 'Existing account preserved without modification.',
+          },
+          {
+            slot_key: 'supervisor:z-central',
+            role: 'supervisor',
+            email: 'supervisor.central@smartcivic.gov',
+            full_name: 'Central Civic Zone Supervisor',
+            designation: 'ZN-CENTRAL Zone Supervisor',
+            zone_id: 'z-central',
+            zone_code: 'ZN-CENTRAL',
+            zone_name: 'Central Civic Zone',
+            ward_id: null,
+            ward_number: null,
+            department_id: null,
+            department_code: 'ALL',
+            department_name: 'All Departments in Zone (Zone-Wide)',
+            account_status: 'created',
+            initial_password: 'Sup!Central#Pass16',
+            login_verified: true,
+            permission_verified: true,
+            detail: 'Verified Supabase Auth login, role, scope, and RLS permissions.',
+          },
+        ],
+        message: 'Test credentials provisioning finished: 33 newly created (33 login/RLS verified), 1 existing preserved, 0 failed.',
+      },
+      error: null,
+    });
+
+    const createObjectUrlSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-csv');
+    const revokeObjectUrlSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+
+    render(
+      <MemoryRouter>
+        <AuthContext.Provider value={makeAuth()}>
+          <AdminTestingCredentialsPage />
+        </AuthContext.Provider>
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Preview Test Accounts/i }));
+
+    expect(await screen.findByText('Officers Found in DB: 1')).toBeInTheDocument();
+    expect(screen.getByText('Supervisors Found in DB: 0')).toBeInTheDocument();
+    expect(screen.getByText('Newly Planned: 33')).toBeInTheDocument();
+    expect(screen.getByText('supervisor.central@smartcivic.gov')).toBeInTheDocument();
+    expect(mockCreateTestCredentials).not.toHaveBeenCalled();
+
+    fireEvent.click(
+      screen.getByRole('button', { name: /Create 33 Missing Accounts & Verify Logins/i }),
+    );
+    fireEvent.click(await screen.findByRole('button', { name: /Create 33 Accounts & Verify/i }));
+
+    await waitFor(() => {
+      expect(mockCreateTestCredentials).toHaveBeenCalledWith(
+        expect.objectContaining({ confirm: true, emailDomain: 'smartcivic.gov' }),
+        'tok-admin',
+      );
+    });
+
+    expect(await screen.findByText('Newly Created: 33')).toBeInTheDocument();
+    expect(screen.getByText('Logins & RLS Verified: 33')).toBeInTheDocument();
+    expect(screen.getByText('Sup!Central#Pass16')).toBeInTheDocument();
+    expect(screen.getByText('Existing password preserved (not modified)')).toBeInTheDocument();
+    expect(screen.getByText('Login & RLS Verified')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Export Testing Credentials CSV/i }));
+    expect(createObjectUrlSpy).toHaveBeenCalledTimes(1);
+
+    createObjectUrlSpy.mockRestore();
+    revokeObjectUrlSpy.mockRestore();
   });
 });
 

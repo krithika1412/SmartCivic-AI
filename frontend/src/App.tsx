@@ -14,6 +14,7 @@ import { AdminComplaintDetailPage } from '@/pages/admin/AdminComplaintDetailPage
 import { AdminComplaintsPage } from '@/pages/admin/AdminComplaintsPage';
 import { AdminDashboardPage } from '@/pages/admin/AdminDashboardPage';
 import { AdminDepartmentsPage } from '@/pages/admin/AdminDepartmentsPage';
+import { AdminTestingCredentialsPage } from '@/pages/admin/AdminTestingCredentialsPage';
 import { AdminUsersPage } from '@/pages/admin/AdminUsersPage';
 import { AdminWardsPage } from '@/pages/admin/AdminWardsPage';
 import { CitizenHomePage } from '@/pages/citizen/CitizenHomePage';
@@ -117,6 +118,7 @@ export function AppRoutes() {
             <Route path="/admin/departments" element={<AdminDepartmentsPage />} />
             <Route path="/admin/wards" element={<AdminWardsPage />} />
             <Route path="/admin/users" element={<AdminUsersPage />} />
+            <Route path="/admin/test-credentials" element={<AdminTestingCredentialsPage />} />
             <Route path="/admin/ai-settings" element={<AdminAiSettingsPage />} />
             <Route path="/admin/gis" element={<GisHotspotAnalyticsPage />} />
             <Route path="/admin/analytics" element={<AdminAnalyticsPage />} />

@@ -128,3 +128,71 @@ class BulkOfficerCreateResponse(BaseModel):
     results: List[BulkOfficerProvisionItemResult]
     verification_report: BulkOfficerVerificationReport
     message: str
+
+
+class TestCredentialPreviewItem(BaseModel):
+    slot_key: str
+    role: Literal["officer", "supervisor"]
+    email: str
+    full_name: str
+    designation: str
+    zone_id: str
+    zone_code: str
+    zone_name: str
+    ward_id: Optional[str] = None
+    ward_number: Optional[str] = None
+    ward_name: Optional[str] = None
+    department_id: Optional[str] = None
+    department_code: Optional[str] = None
+    department_name: Optional[str] = None
+    is_active: bool = True
+    account_status: Literal["will_create", "existing"]
+    action: Literal["create", "skip_existing"]
+    reason: Optional[str] = None
+    existing_user_id: Optional[str] = None
+    existing_officer_id: Optional[str] = None
+
+
+class TestCredentialsPreviewResponse(BaseModel):
+    officers_found: int
+    supervisors_found: int
+    auth_users_checked: int
+    total_planned_accounts: int
+    will_create_count: int
+    existing_count: int
+    items: List[TestCredentialPreviewItem]
+
+
+class TestCredentialProvisionResultItem(BaseModel):
+    slot_key: str
+    role: Literal["officer", "supervisor"]
+    email: str
+    full_name: str
+    designation: str
+    zone_id: str
+    zone_code: str
+    zone_name: str
+    ward_id: Optional[str] = None
+    ward_number: Optional[str] = None
+    ward_name: Optional[str] = None
+    department_id: Optional[str] = None
+    department_code: Optional[str] = None
+    department_name: Optional[str] = None
+    account_status: Literal["created", "existing", "failed"]
+    initial_password: Optional[str] = None
+    user_id: Optional[str] = None
+    officer_id: Optional[str] = None
+    login_verified: Optional[bool] = None
+    permission_verified: Optional[bool] = None
+    detail: Optional[str] = None
+
+
+class TestCredentialsCreateResponse(BaseModel):
+    officers_found: int
+    supervisors_found: int
+    created_count: int
+    existing_count: int
+    failed_count: int
+    verified_login_count: int
+    results: List[TestCredentialProvisionResultItem]
+    message: str

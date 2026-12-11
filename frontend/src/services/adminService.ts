@@ -125,6 +125,74 @@ export interface BulkOfficerCreateResponse {
   message: string;
 }
 
+export interface TestCredentialPreviewItem {
+  slot_key: string;
+  role: 'officer' | 'supervisor';
+  email: string;
+  full_name: string;
+  designation: string;
+  zone_id: string;
+  zone_code: string;
+  zone_name: string;
+  ward_id?: string | null;
+  ward_number?: string | null;
+  ward_name?: string | null;
+  department_id?: string | null;
+  department_code?: string | null;
+  department_name?: string | null;
+  is_active: boolean;
+  account_status: 'will_create' | 'existing';
+  action: 'create' | 'skip_existing';
+  reason?: string | null;
+  existing_user_id?: string | null;
+  existing_officer_id?: string | null;
+}
+
+export interface TestCredentialsPreviewResponse {
+  officers_found: number;
+  supervisors_found: number;
+  auth_users_checked: number;
+  total_planned_accounts: number;
+  will_create_count: number;
+  existing_count: number;
+  items: TestCredentialPreviewItem[];
+}
+
+export interface TestCredentialProvisionResultItem {
+  slot_key: string;
+  role: 'officer' | 'supervisor';
+  email: string;
+  full_name: string;
+  designation: string;
+  zone_id: string;
+  zone_code: string;
+  zone_name: string;
+  ward_id?: string | null;
+  ward_number?: string | null;
+  ward_name?: string | null;
+  department_id?: string | null;
+  department_code?: string | null;
+  department_name?: string | null;
+  account_status: 'created' | 'existing' | 'failed';
+  initial_password?: string | null;
+  user_id?: string | null;
+  officer_id?: string | null;
+  login_verified?: boolean | null;
+  permission_verified?: boolean | null;
+  detail?: string | null;
+}
+
+export interface TestCredentialsCreateResponse {
+  officers_found: number;
+  supervisors_found: number;
+  created_count: number;
+  existing_count: number;
+  failed_count: number;
+  verified_login_count: number;
+  results: TestCredentialProvisionResultItem[];
+  message: string;
+}
+
 const STAFF_ROLES: UserRole[] = ['officer', 'department_head', 'supervisor'];
 
 export const adminService = {
@@ -426,6 +494,57 @@ export const adminService = {
       return {
         data: null,
         error: err instanceof Error ? err.message : 'Failed to fetch verification report.',
+      };
+    }
+  },
+
+  async previewTestCredentials(
+    options: { emailDomain?: string; emailPrefix?: string },
+    accessToken: string,
+  ): Promise<ServiceResult<TestCredentialsPreviewResponse>> {
+    try {
+      const data = await fetchAiService<TestCredentialsPreviewResponse>(
+        '/api/v1/admin/test-credentials/preview',
+        {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${accessToken}` },
+          body: JSON.stringify({
+            email_domain: options.emailDomain?.trim() || 'smartcivic.gov',
+            email_prefix: options.emailPrefix?.trim() || null,
+          }),
+        },
+      );
+      return { data, error: null };
+    } catch (err) {
+      return {
+        data: null,
+        error: err instanceof Error ? err.message : 'Failed to preview test credentials.',
+      };
+    }
+  },
+
+  async createTestCredentials(
+    options: { emailDomain?: string; emailPrefix?: string; confirm: boolean },
+    accessToken: string,
+  ): Promise<ServiceResult<TestCredentialsCreateResponse>> {
+    try {
+      const data = await fetchAiService<TestCredentialsCreateResponse>(
+        '/api/v1/admin/test-credentials/create',
+        {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${accessToken}` },
+          body: JSON.stringify({
+            email_domain: options.emailDomain?.trim() || 'smartcivic.gov',
+            email_prefix: options.emailPrefix?.trim() || null,
+            confirm: options.confirm,
+          }),
+        },
+      );
+      return { data, error: null };
+    } catch (err) {
+      return {
+        data: null,
+        error: err instanceof Error ? err.message : 'Failed to provision test credentials.',
       };
     }
   },

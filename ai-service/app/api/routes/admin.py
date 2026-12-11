@@ -14,11 +14,17 @@ from app.schemas.admin import (
     BulkOfficerPlanRequest,
     BulkOfficerPreviewResponse,
     BulkOfficerVerificationReport,
+    TestCredentialsCreateResponse,
+    TestCredentialsPreviewResponse,
 )
 from app.services.bulk_officer_service import (
     execute_bulk_ward_officers_creation,
     get_bulk_officer_verification_report,
     preview_bulk_ward_officers,
+)
+from app.services.test_credentials_service import (
+    execute_test_credentials_provisioning,
+    preview_test_credentials,
 )
 
 logger = logging.getLogger(__name__)
@@ -283,3 +289,46 @@ async def bulk_officers_verification_report_endpoint(
     """Return ward and department active officer counts against department_ward_mapping."""
     _, client = admin_ctx
     return await get_bulk_officer_verification_report(client)
+
+
+@router.post("/test-credentials/preview", response_model=TestCredentialsPreviewResponse)
+async def preview_test_credentials_endpoint(
+    payload: BulkOfficerPlanRequest,
+    admin_ctx: tuple[str, SupabaseBackendClient] = Depends(require_verified_admin),
+) -> TestCredentialsPreviewResponse:
+    """Preview officer & zone-wide supervisor test accounts checked against auth.users & public.users."""
+    _, client = admin_ctx
+    try:
+        return await preview_test_credentials(
+            client,
+            email_domain=payload.email_domain,
+            email_prefix=payload.email_prefix,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+
+
+@router.post(
+    "/test-credentials/create",
+    response_model=TestCredentialsCreateResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_test_credentials_endpoint(
+    payload: BulkOfficerCreateRequest,
+    admin_ctx: tuple[str, SupabaseBackendClient] = Depends(require_verified_admin),
+) -> TestCredentialsCreateResponse:
+    """Create missing test credentials for officers & supervisors and verify auth login + RLS permissions."""
+    if not payload.confirm:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Explicit admin confirmation (confirm=true) is required before provisioning test credentials.",
+        )
+    _, client = admin_ctx
+    try:
+        return await execute_test_credentials_provisioning(
+            client,
+            email_domain=payload.email_domain,
+            email_prefix=payload.email_prefix,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc

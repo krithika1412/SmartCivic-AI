@@ -263,9 +263,33 @@ async def review_disputed_resolution(
             "title": f"Supervisor Reviewed Verification: {comp.get('complaint_number')}",
             "message": cleaned_review_notes,
             "notification_type": "status_update",
+            "target_role": "citizen",
             "is_read": False,
         },
     )
+
+    if comp.get("assigned_officer_id"):
+        off_rows = await client.select(
+            "officers",
+            select_cols="user_id",
+            filters={"id": f"eq.{comp['assigned_officer_id']}", "is_active": "eq.true"},
+            limit=1,
+        )
+        if off_rows and off_rows[0].get("user_id"):
+            await client.insert_row(
+                "notifications",
+                {
+                    "user_id": off_rows[0]["user_id"],
+                    "complaint_id": comp_id,
+                    "title": f"Supervisor Escalation Response: {comp.get('complaint_number')}",
+                    "message": (
+                        f"Supervisor decision ({payload.decision.replace('_', ' ')}): {cleaned_review_notes}"
+                    ),
+                    "notification_type": "escalation" if next_status == "reopened" else "status_update",
+                    "target_role": "officer",
+                    "is_read": False,
+                },
+            )
 
     return {
         "feedback_id": feedback_id,
@@ -295,18 +319,18 @@ async def _notify_department_and_supervisor(
     zone_id = comp.get("zone_id")
     assigned_off_id = comp.get("assigned_officer_id")
 
-    recipients: set[str] = set()
+    recipients: Dict[str, str] = {}
     for o in officers:
         uid = str(o["user_id"])
         urole = role_by_uid.get(uid)
         if assigned_off_id and o.get("id") == assigned_off_id:
-            recipients.add(uid)
+            recipients[uid] = "officer"
             if o.get("escalation_supervisor_id"):
-                recipients.add(str(o["escalation_supervisor_id"]))
+                recipients.setdefault(str(o["escalation_supervisor_id"]), "supervisor")
         elif urole == "department_head" and dept_id and o.get("department_id") == dept_id:
-            recipients.add(uid)
+            recipients.setdefault(uid, "department_head")
         elif urole == "supervisor" and (zone_id is None or o.get("zone_id") == zone_id):
-            recipients.add(uid)
+            recipients.setdefault(uid, "supervisor")
 
     comp_num = str(comp.get("complaint_number") or comp["id"])
     title = (
@@ -316,7 +340,7 @@ async def _notify_department_and_supervisor(
     )
     notif_type = "escalation" if should_reopen else "alert"
 
-    for uid in recipients:
+    for uid, target_role in recipients.items():
         await client.insert_row(
             "notifications",
             {
@@ -325,6 +349,7 @@ async def _notify_department_and_supervisor(
                 "title": title,
                 "message": remark,
                 "notification_type": notif_type,
+                "target_role": target_role,
                 "is_read": False,
             },
         )

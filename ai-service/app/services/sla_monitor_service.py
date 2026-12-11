@@ -229,6 +229,7 @@ class SlaMonitoringService:
                     notification_type="feedback_request",
                     notify_in_app=notify_in_app,
                     notify_email=notify_email,
+                    target_role="citizen",
                 )
                 if sent:
                     report.feedback_requests += 1
@@ -306,10 +307,30 @@ class SlaMonitoringService:
                     notification_type="sla_warning",
                     notify_in_app=notify_in_app,
                     notify_email=notify_email,
+                    target_role=(user_by_id.get(off_uid) or {}).get("role", "officer"),
                     details={"hours_until_due": round(timings.hours_until_due, 2)},
                 )
                 if sent:
                     report.sla_warnings += 1
+                    report.notifications_dispatched += 1
+
+            # 3b. Repeated unresolved complaint check -> notify zone supervisor once per cycle
+            reopen_count = int(comp.get("reopen_count") or 0)
+            if reopen_count >= 2 and supervisor_uid:
+                sent_repeat = await self.dispatcher.dispatch_event(
+                    client=db,
+                    complaint_id=comp_id,
+                    event_key=f"repeated_unresolved_{reopen_count}",
+                    recipient_user_id=supervisor_uid,
+                    recipient_email=(user_by_id.get(supervisor_uid) or {}).get("email"),
+                    title=f"Repeated Unresolved Complaint: {comp_num}",
+                    message=f"Complaint has been reopened {reopen_count} times and requires supervisor intervention.",
+                    notification_type="escalation",
+                    notify_in_app=notify_in_app,
+                    notify_email=notify_email,
+                    target_role="supervisor",
+                )
+                if sent_repeat:
                     report.notifications_dispatched += 1
 
             # 3. Check SLA Overdue Violation & Escalation
@@ -418,6 +439,7 @@ class SlaMonitoringService:
                 notification_type="escalation",
                 notify_in_app=notify_in_app,
                 notify_email=notify_email,
+                target_role=(user_by_id.get(uid) or {}).get("role", "supervisor"),
             )
             if sent:
                 report.notifications_dispatched += 1
@@ -449,7 +471,7 @@ class SlaMonitoringService:
             )
             report.overdue_breaches += 1
 
-        recipients: set[str] = {str(comp["citizen_id"])}
+        recipients: set[str] = set()
         if assigned_off:
             recipients.add(str(assigned_off["user_id"]))
         for dh in dept_heads:
@@ -469,6 +491,7 @@ class SlaMonitoringService:
                 notification_type="sla_warning",
                 notify_in_app=notify_in_app,
                 notify_email=notify_email,
+                target_role=(user_by_id.get(uid) or {}).get("role", "officer"),
                 details={"overdue_hours": overdue_hrs},
             )
             if sent:
@@ -525,6 +548,7 @@ class SlaMonitoringService:
                 notification_type="escalation",
                 notify_in_app=notify_in_app,
                 notify_email=notify_email,
+                target_role=(user_by_id.get(esc_target) or {}).get("role", "supervisor"),
             )
             if sent_esc:
                 report.overdue_escalations += 1

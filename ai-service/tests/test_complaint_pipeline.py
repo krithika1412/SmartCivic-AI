@@ -122,13 +122,17 @@ class ComplaintPipelineTests(unittest.TestCase):
             instance.is_configured = True
             instance.get_user_from_token = AsyncMock(return_value={"id": "citizen-2"})
             instance.select = AsyncMock(
-                return_value=[
-                    {
-                        "id": "cmp-1",
-                        "complaint_number": "SC-2026-00001",
-                        "status": "in_progress",
-                        "risk_score": 50,
-                    }
+                side_effect=[
+                    [
+                        {
+                            "id": "cmp-1",
+                            "complaint_number": "SC-2026-00001",
+                            "status": "in_progress",
+                            "risk_score": 50,
+                            "assigned_officer_id": "off-1",
+                        }
+                    ],
+                    [{"user_id": "u-off-1"}],
                 ]
             )
             instance.insert_row = AsyncMock(return_value=[{}])
@@ -145,6 +149,15 @@ class ComplaintPipelineTests(unittest.TestCase):
             self.assertEqual(resp.status_code, 200)
             self.assertEqual(resp.json()["complaint_number"], "SC-2026-00001")
             instance.update_rows.assert_awaited_once()
+            officer_notifs = [
+                call.args[1]
+                for call in instance.insert_row.await_args_list
+                if call.args[0] == "notifications"
+            ]
+            self.assertEqual(len(officer_notifs), 1)
+            self.assertEqual(officer_notifs[0]["user_id"], "u-off-1")
+            self.assertEqual(officer_notifs[0]["target_role"], "officer")
+            self.assertIn("Supporting Report Received", officer_notifs[0]["title"])
 
     def test_process_complaint_is_idempotent_when_already_assigned(self) -> None:
         with (

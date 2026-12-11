@@ -17,10 +17,11 @@ import { notificationService } from '@/services/notificationService';
 export function NotificationsPage() {
   const { profile } = useAuth();
   const userId = profile?.id;
+  const userRole = profile?.role;
 
   const query = useCallback(
-    () => notificationService.listForUser(userId ?? ''),
-    [userId],
+    () => notificationService.listForUser(userId ?? '', userRole),
+    [userId, userRole],
   );
   const { data, error, isLoading, refetch, setData } = useAsyncQuery(query, {
     enabled: Boolean(userId),
@@ -29,14 +30,18 @@ export function NotificationsPage() {
 
   useEffect(() => {
     if (!userId) return;
-    return notificationService.subscribeToUserNotifications(userId, (incoming) => {
-      setData((prev) => {
-        const list = prev ?? [];
-        if (list.some((n) => n.id === incoming.id)) return list;
-        return [incoming, ...list];
-      });
-    });
-  }, [userId, setData]);
+    return notificationService.subscribeToUserNotifications(
+      userId,
+      (incoming) => {
+        setData((prev) => {
+          const list = prev ?? [];
+          if (list.some((n) => n.id === incoming.id)) return list;
+          return [incoming, ...list];
+        });
+      },
+      userRole,
+    );
+  }, [userId, userRole, setData]);
 
   const handleMarkRead = async (id: string) => {
     const res = await notificationService.markAsRead(id);
@@ -116,9 +121,21 @@ export function NotificationsPage() {
                     <p className="text-xs text-slate-400">{formatDateTime(item.created_at)}</p>
                   </div>
                   <div className="flex items-center gap-2">
-                    {item.complaint_id && profile?.role === 'citizen' ? (
+                    {item.complaint_id &&
+                    (profile?.role === 'citizen' ||
+                      profile?.role === 'officer' ||
+                      profile?.role === 'department_head' ||
+                      profile?.role === 'admin') ? (
                       <Link
-                        to={`/citizen/complaints/${item.complaint_id}`}
+                        to={
+                          profile.role === 'officer'
+                            ? `/officer/queue/${item.complaint_id}`
+                            : profile.role === 'department_head'
+                              ? `/department/complaints/${item.complaint_id}`
+                              : profile.role === 'admin'
+                                ? `/admin/complaints/${item.complaint_id}`
+                                : `/citizen/complaints/${item.complaint_id}`
+                        }
                         onClick={() => {
                           if (!item.is_read) {
                             void handleMarkRead(item.id);

@@ -353,3 +353,53 @@ class SlaAndNotificationTests(unittest.IsolatedAsyncioTestCase):
         types = {n["notification_type"] for n in db._tables["notifications"]}
         self.assertIn("sla_warning", types)
         self.assertIn("feedback_request", types)
+        by_type = {n["notification_type"]: n for n in db._tables["notifications"]}
+        self.assertEqual(by_type["sla_warning"].get("target_role"), "officer")
+        self.assertEqual(by_type["feedback_request"].get("target_role"), "citizen")
+
+    async def test_role_scoped_overdue_sla_excludes_citizen_and_notifies_repeated_unresolved(self) -> None:
+        now = datetime(2026, 12, 1, 18, 0, tzinfo=timezone.utc)
+        created_10h_ago = (now - timedelta(hours=10)).isoformat()
+        due_1h_ago = (now - timedelta(hours=1)).isoformat()
+
+        db = make_in_memory_client(
+            {
+                "complaints": [
+                    {
+                        "id": "cmp-repeat-1",
+                        "complaint_number": "SC-2026-09999",
+                        "citizen_id": "cit-1",
+                        "title": "Repeated pipe burst",
+                        "category": "Water supply",
+                        "severity": "High",
+                        "status": "reopened",
+                        "assigned_department_id": "dept-elec",
+                        "assigned_officer_id": "off-1",
+                        "zone_id": "zone-1",
+                        "reopen_count": 2,
+                        "created_at": created_10h_ago,
+                        "assigned_at": created_10h_ago,
+                        "due_at": due_1h_ago,
+                        "sla_breached": False,
+                    }
+                ],
+                "escalation_notification_policies": BASE_POLICIES,
+                "officers": BASE_OFFICERS,
+                "users": BASE_USERS,
+                "complaint_feedback": [],
+                "complaint_escalations": [],
+                "complaint_history": [],
+                "notifications": [],
+                "notification_dispatch_log": [],
+            }
+        )
+
+        monitor = SlaMonitoringService(settings=Settings())
+        await monitor.run_cycle(client=db, now=now)
+
+        recipient_roles = {(n["user_id"], n.get("target_role")) for n in db._tables["notifications"]}
+        self.assertNotIn(("cit-1", "citizen"), recipient_roles)
+        self.assertIn(("u-off-1", "officer"), recipient_roles)
+        self.assertIn(("u-sup-1", "supervisor"), recipient_roles)
+        titles = [n["title"] for n in db._tables["notifications"]]
+        self.assertTrue(any("Repeated Unresolved Complaint" in t for t in titles))

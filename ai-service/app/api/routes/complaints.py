@@ -389,7 +389,7 @@ async def process_submitted_complaint(
                     duplicate_review_status = "confirmed_duplicate"
                     primary_rows = await client.select(
                         "complaints",
-                        select_cols="id,supporting_reports_count,risk_score",
+                        select_cols="id,complaint_number,assigned_officer_id,supporting_reports_count,risk_score",
                         filters={"id": f"eq.{duplicate_parent_id}"},
                         limit=1,
                     )
@@ -404,6 +404,29 @@ async def process_submitted_complaint(
                             },
                             filters={"id": f"eq.{duplicate_parent_id}"},
                         )
+                        if p.get("assigned_officer_id"):
+                            pri_off_rows = await client.select(
+                                "officers",
+                                select_cols="user_id",
+                                filters={"id": f"eq.{p['assigned_officer_id']}", "is_active": "eq.true"},
+                                limit=1,
+                            )
+                            if pri_off_rows and pri_off_rows[0].get("user_id"):
+                                await client.insert_row(
+                                    "notifications",
+                                    {
+                                        "user_id": pri_off_rows[0]["user_id"],
+                                        "complaint_id": duplicate_parent_id,
+                                        "title": f"Duplicate Complaint Linked: {p.get('complaint_number') or top_dup.complaint_number}",
+                                        "message": (
+                                            f"New complaint {complaint['complaint_number']} was linked as a confirmed duplicate "
+                                            f"({int(round(top_dup.similarity_score * 100))}% match)."
+                                        ),
+                                        "notification_type": "alert",
+                                        "target_role": "officer",
+                                        "is_read": False,
+                                    },
+                                )
                     await client.insert_row(
                         "complaint_merge_history",
                         {
@@ -445,6 +468,7 @@ async def process_submitted_complaint(
                                         f"{int(round(top_dup.similarity_score * 100))}% similarity. Verify merge."
                                     ),
                                     "notification_type": "info",
+                                    "target_role": "officer",
                                     "is_read": False,
                                 },
                             )
@@ -504,7 +528,7 @@ async def process_submitted_complaint(
     except Exception:
         pass
 
-    # 6. Notify citizen of AI analysis completion & routing
+    # 6. Notify citizen of AI analysis completion & routing (strictly target_role='citizen')
     await client.insert_row(
         "notifications",
         {
@@ -513,6 +537,7 @@ async def process_submitted_complaint(
             "title": f"AI Analysis Completed: {complaint['complaint_number']}",
             "message": f"Classified as {resolved_category} ({resolved_severity}, risk {risk_result.risk_score}/100).",
             "notification_type": "info",
+            "target_role": "citizen",
             "is_read": False,
         },
     )
@@ -528,6 +553,7 @@ async def process_submitted_complaint(
                 else f"Categorized as {resolved_category} ({resolved_severity}) and queued for central routing review."
             ),
             "notification_type": "assignment" if routing_result.officer_id else "status_update",
+            "target_role": "citizen",
             "is_read": False,
         },
     )
@@ -628,6 +654,30 @@ async def corroborate_existing_complaint(
             "notes": "Citizen attached a supporting report to the existing primary incident.",
         },
     )
+
+    if target.get("assigned_officer_id"):
+        try:
+            off_rows = await client.select(
+                "officers",
+                select_cols="user_id",
+                filters={"id": f"eq.{target['assigned_officer_id']}", "is_active": "eq.true"},
+                limit=1,
+            )
+            if off_rows and off_rows[0].get("user_id"):
+                await client.insert_row(
+                    "notifications",
+                    {
+                        "user_id": off_rows[0]["user_id"],
+                        "complaint_id": target["id"],
+                        "title": f"Supporting Report Received: {target_number}",
+                        "message": f"A citizen added supporting evidence ({updated_reports_count} total supporting reports).",
+                        "notification_type": "alert",
+                        "target_role": "officer",
+                        "is_read": False,
+                    },
+                )
+        except Exception:
+            pass
 
     return CorroborateComplaintResponse(
         complaint_number=target_number,

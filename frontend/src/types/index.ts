@@ -293,6 +293,7 @@ export interface NotificationItem {
   title: string;
   message: string;
   notification_type: NotificationType;
+  target_role?: UserRole | null;
   is_read: boolean;
   created_at: string;
 }

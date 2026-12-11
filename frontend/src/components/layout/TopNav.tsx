@@ -56,7 +56,7 @@ export function TopNav({ onMenuToggle }: TopNavProps) {
     const loadNotifications = async () => {
       setIsLoadingNotifs(true);
       try {
-        const res = await notificationService.listForUser(profile.id);
+        const res = await notificationService.listForUser(profile.id, profile.role);
         if (!active) return;
         if (res.error) {
           setNotifError(res.error);
@@ -83,13 +83,14 @@ export function TopNav({ onMenuToggle }: TopNavProps) {
         );
         toast.info(incoming.title, { description: incoming.message });
       },
+      profile.role,
     );
 
     return () => {
       active = false;
       unsubscribe();
     };
-  }, [profile?.id]);
+  }, [profile?.id, profile?.role]);
 
   const unreadCount = notifications.filter((n) => !n.is_read).length;
 
@@ -103,9 +104,13 @@ export function TopNav({ onMenuToggle }: TopNavProps) {
     }
     if (item.complaint_id) {
       if (profile?.role === 'officer') {
-        navigate(`/officer/complaints/${item.complaint_id}`);
+        navigate(`/officer/queue/${item.complaint_id}`);
       } else if (profile?.role === 'citizen') {
         navigate(`/citizen/complaints/${item.complaint_id}`);
+      } else if (profile?.role === 'department_head') {
+        navigate(`/department/complaints/${item.complaint_id}`);
+      } else if (profile?.role === 'admin') {
+        navigate(`/admin/complaints/${item.complaint_id}`);
       } else {
         navigate('/notifications');
       }

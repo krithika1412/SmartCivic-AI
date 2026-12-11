@@ -2,6 +2,7 @@ import { sanitizeUploadFilename, validateImageUpload } from '@/lib/fileValidatio
 import { supabase } from '@/lib/supabase';
 import { validateStatusTransition } from '@/lib/workflow';
 import { complaintService } from '@/services/complaintService';
+import { insertRoleNotifications } from '@/services/notificationService';
 import type {
   Complaint,
   ComplaintHistory,
@@ -284,6 +285,7 @@ export const officerService = {
         title: statusTitle,
         message: statusMessage,
         notification_type: params.nextStatus === 'resolved' ? 'resolution' : 'status_update',
+        target_role: 'citizen',
         is_read: false,
       });
     }
@@ -295,13 +297,12 @@ export const officerService = {
         title: `Feedback Requested: ${params.complaint.complaint_number}`,
         message: 'Please rate and share feedback on the completed repair from your complaint details page.',
         notification_type: 'feedback_request',
+        target_role: 'citizen',
         is_read: false,
       });
     }
 
-    if (notificationsToInsert.length > 0) {
-      await supabase.from('notifications').insert(notificationsToInsert);
-    }
+    await insertRoleNotifications(notificationsToInsert);
 
     return { data: updated as Complaint, error: null };
   },
@@ -343,14 +344,17 @@ export const officerService = {
       remarks: `Additional information requested: ${params.question.trim()}`,
     });
 
-    await supabase.from('notifications').insert({
-      user_id: params.complaint.citizen_id,
-      complaint_id: params.complaint.id,
-      title: `Additional Information Requested: ${params.complaint.complaint_number}`,
-      message: params.question.trim(),
-      notification_type: 'info_request',
-      is_read: false,
-    });
+    await insertRoleNotifications([
+      {
+        user_id: params.complaint.citizen_id,
+        complaint_id: params.complaint.id,
+        title: `Additional Information Requested: ${params.complaint.complaint_number}`,
+        message: params.question.trim(),
+        notification_type: 'info_request',
+        target_role: 'citizen',
+        is_read: false,
+      },
+    ]);
 
     return { data: updated as Complaint, error: null };
   },
@@ -379,14 +383,17 @@ export const officerService = {
       return { data: null, error: histErr.message };
     }
 
-    await supabase.from('notifications').insert({
-      user_id: complaint.citizen_id,
-      complaint_id: complaint.id,
-      title: `Officer Update on ${complaint.complaint_number}`,
-      message: remarks.trim(),
-      notification_type: 'status_update',
-      is_read: false,
-    });
+    await insertRoleNotifications([
+      {
+        user_id: complaint.citizen_id,
+        complaint_id: complaint.id,
+        title: `Officer Update on ${complaint.complaint_number}`,
+        message: remarks.trim(),
+        notification_type: 'status_update',
+        target_role: 'citizen',
+        is_read: false,
+      },
+    ]);
 
     return { data: null, error: null };
   },
@@ -475,6 +482,31 @@ export const officerService = {
       remarks: `Reassignment requested: ${reason.trim()}`,
     });
 
+    try {
+      const { data: myOfficer } = await supabase
+        .from('officers')
+        .select('escalation_supervisor_id')
+        .eq('user_id', officerUserId)
+        .eq('is_active', true)
+        .maybeSingle();
+
+      if (myOfficer?.escalation_supervisor_id) {
+        await insertRoleNotifications([
+          {
+            user_id: myOfficer.escalation_supervisor_id,
+            complaint_id: complaint.id,
+            title: `Assistance / Reassignment Requested: ${complaint.complaint_number}`,
+            message: reason.trim(),
+            notification_type: 'escalation',
+            target_role: 'supervisor',
+            is_read: false,
+          },
+        ]);
+      }
+    } catch {
+      // Non-blocking: request record and timeline entry already persisted
+    }
+
     return { data: null, error: null };
   },
 
@@ -531,13 +563,14 @@ export const officerService = {
       remarks: `Escalated to supervisor: ${params.reason.trim()}`,
     });
 
-    await supabase.from('notifications').insert([
+    await insertRoleNotifications([
       {
         user_id: targetSupervisor,
         complaint_id: params.complaint.id,
         title: `Escalated Complaint: ${params.complaint.complaint_number}`,
         message: params.reason.trim(),
         notification_type: 'escalation',
+        target_role: 'supervisor',
         is_read: false,
       },
       {
@@ -546,6 +579,7 @@ export const officerService = {
         title: `Complaint ${params.complaint.complaint_number} Escalated`,
         message: 'Your complaint has been escalated to a supervisor for priority review.',
         notification_type: 'escalation',
+        target_role: 'citizen',
         is_read: false,
       },
     ]);

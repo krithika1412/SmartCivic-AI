@@ -112,6 +112,14 @@ class RoutingEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("routing_history", tables_written)
         notified_ids = {vals["user_id"] for t, vals in client._inserted if t == "notifications"}
         self.assertEqual(notified_ids, {"u-off-b", "u-head", "u-sup"})
+        role_by_target = {
+            vals["user_id"]: vals.get("target_role")
+            for t, vals in client._inserted
+            if t == "notifications"
+        }
+        self.assertEqual(role_by_target["u-off-b"], "officer")
+        self.assertEqual(role_by_target["u-head"], "department_head")
+        self.assertEqual(role_by_target["u-sup"], "supervisor")
 
     async def test_unavailable_local_officer_applies_configured_fallback_rule(self) -> None:
         client = make_mock_client(

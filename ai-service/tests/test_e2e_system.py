@@ -171,6 +171,13 @@ class EndToEndSystemTests(unittest.TestCase):
         self.assertIn("c.citizen_id = auth.uid()", fix_sql)
         self.assertIn("ensure_current_user_profile", fix_sql)
 
+        notif_migration = migrations_dir / "202612110016_role_based_notification_filtering.sql"
+        self.assertTrue(notif_migration.exists())
+        notif_sql = notif_migration.read_text(encoding="utf-8")
+        self.assertIn("target_role", notif_sql)
+        self.assertIn("notifications_select_own_or_admin", notif_sql)
+        self.assertIn("get_db_user_role()", notif_sql)
+
     def test_deployment_env_var_compatibility(self) -> None:
         cfg = Settings(
             allowed_origins="https://smartcivic.vercel.app/citizen/, https://admin.smartcivic.gov/",

@@ -100,6 +100,7 @@ class NotificationDispatcher:
         notification_type: str,
         notify_in_app: bool = True,
         notify_email: bool = False,
+        target_role: Optional[str] = None,
         details: Optional[Dict[str, Any]] = None,
     ) -> bool:
         """
@@ -119,17 +120,17 @@ class NotificationDispatcher:
         did_dispatch = False
 
         if notify_in_app and "in_app" not in sent_channels:
-            await client.insert_row(
-                "notifications",
-                {
-                    "user_id": recipient_user_id,
-                    "complaint_id": complaint_id,
-                    "title": title,
-                    "message": message,
-                    "notification_type": notification_type,
-                    "is_read": False,
-                },
-            )
+            notif_row: Dict[str, Any] = {
+                "user_id": recipient_user_id,
+                "complaint_id": complaint_id,
+                "title": title,
+                "message": message,
+                "notification_type": notification_type,
+                "is_read": False,
+            }
+            if target_role:
+                notif_row["target_role"] = target_role
+            await client.insert_row("notifications", notif_row)
             await client.insert_row(
                 "notification_dispatch_log",
                 {

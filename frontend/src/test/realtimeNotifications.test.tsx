@@ -24,7 +24,10 @@ vi.mock('@/lib/supabase', () => ({
 }));
 
 // Import after mocking @/lib/supabase so notificationService uses the controlled Realtime client mock
-import { notificationService } from '@/services/notificationService';
+import {
+  isNotificationAllowedForRole,
+  notificationService,
+} from '@/services/notificationService';
 
 function buildRealisticSupabaseMock() {
   createdChannels = [];
@@ -148,5 +151,98 @@ describe('notificationService.subscribeToUserNotifications (Realtime stability)'
     expect(typeof unsub).toBe('function');
     unsub?.();
     warnSpy.mockRestore();
+  });
+
+  it('enforces role-based notification isolation across citizen, officer, and supervisor listeners', () => {
+    const baseNotif = (
+      overrides: Partial<NotificationItem>,
+    ): NotificationItem => ({
+      id: 'n-role-1',
+      user_id: 'u-1',
+      complaint_id: 'cmp-1',
+      title: 'Notification',
+      message: 'Details',
+      notification_type: 'info',
+      is_read: false,
+      created_at: '2026-12-11T10:00:00Z',
+      ...overrides,
+    });
+
+    // Citizen-only lifecycle alerts must NEVER be delivered to Officers
+    const citizenTitles = [
+      'Complaint Submitted: SC-2026-0001',
+      'AI Analysis Completed: SC-2026-0001',
+      'Complaint SC-2026-0001 Triaged',
+      'Officer Accepted: SC-2026-0001',
+      'Work Started: SC-2026-0001',
+      'Your Complaint Has Been Resolved! (SC-2026-0001)',
+      'Feedback Requested: SC-2026-0001',
+    ];
+    for (const title of citizenTitles) {
+      const tagged = baseNotif({ title, target_role: 'citizen' });
+      const legacy = baseNotif({ title, target_role: null });
+      expect(isNotificationAllowedForRole(tagged, 'officer')).toBe(false);
+      expect(isNotificationAllowedForRole(legacy, 'officer')).toBe(false);
+      expect(isNotificationAllowedForRole(tagged, 'citizen')).toBe(true);
+    }
+
+    // Officer-specific alerts (assigned, escalated responses, duplicate/supporting, reopened, SLA)
+    const officerTitles = [
+      'New Ticket Assigned: SC-2026-0002',
+      'Ticket Assigned: SC-2026-0002',
+      'Supervisor Escalation Response: SC-2026-0002',
+      'Supporting Report Received: SC-2026-0002',
+      'Duplicate Complaint Linked: SC-2026-0002',
+      'Complaint Reopened by Citizen: SC-2026-0002',
+      'SLA Warning: SC-2026-0002',
+    ];
+    for (const title of officerTitles) {
+      const tagged = baseNotif({ title, target_role: 'officer', notification_type: 'assignment' });
+      const legacy = baseNotif({ title, target_role: null, notification_type: 'assignment' });
+      expect(isNotificationAllowedForRole(tagged, 'officer')).toBe(true);
+      expect(isNotificationAllowedForRole(legacy, 'officer')).toBe(true);
+      expect(isNotificationAllowedForRole(tagged, 'citizen')).toBe(false);
+      expect(isNotificationAllowedForRole(legacy, 'citizen')).toBe(false);
+    }
+
+    // Supervisor alerts
+    const supAlert = baseNotif({
+      title: '[HIGH SEVERITY ESCALATION] SC-2026-0003',
+      notification_type: 'escalation',
+      target_role: 'supervisor',
+    });
+    expect(isNotificationAllowedForRole(supAlert, 'supervisor')).toBe(true);
+    expect(isNotificationAllowedForRole(supAlert, 'officer')).toBe(false);
+    expect(isNotificationAllowedForRole(supAlert, 'citizen')).toBe(false);
+
+    // Realtime callback honors role filtering when invoked with role
+    const officerHandler = vi.fn();
+    const unsub = notificationService.subscribeToUserNotifications(
+      'user-role-off',
+      officerHandler,
+      'officer',
+    );
+    const ch = createdChannels[0];
+    ch.onCallback?.({
+      new: baseNotif({
+        id: 'cit-noise',
+        user_id: 'user-role-off',
+        title: 'AI Analysis Completed: SC-2026-0001',
+        target_role: 'citizen',
+      }),
+    });
+    expect(officerHandler).not.toHaveBeenCalled();
+
+    const validAssign = baseNotif({
+      id: 'off-real',
+      user_id: 'user-role-off',
+      title: 'New Ticket Assigned: SC-2026-0002',
+      notification_type: 'assignment',
+      target_role: 'officer',
+    });
+    ch.onCallback?.({ new: validAssign });
+    expect(officerHandler).toHaveBeenCalledTimes(1);
+    expect(officerHandler).toHaveBeenCalledWith(validAssign);
+    unsub();
   });
 });

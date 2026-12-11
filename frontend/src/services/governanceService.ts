@@ -2,6 +2,7 @@ import { fetchAiService } from '@/lib/api';
 import type { ScopedOfficerSummary } from '@/lib/governanceMetrics';
 import { supabase } from '@/lib/supabase';
 import { validateStatusTransition } from '@/lib/workflow';
+import { insertRoleNotifications } from '@/services/notificationService';
 import type {
   Complaint,
   ComplaintEscalation,
@@ -271,13 +272,14 @@ export const governanceService = {
       remarks: `Assigned/Reassigned to ${params.targetOfficer.full_name} (${params.targetOfficer.designation}): ${params.reason.trim()}`,
     });
 
-    await supabase.from('notifications').insert([
+    await insertRoleNotifications([
       {
         user_id: params.targetOfficer.user_id,
         complaint_id: params.complaint.id,
         title: `Ticket Assigned: ${params.complaint.complaint_number}`,
         message: `${params.complaint.title} — ${params.reason.trim()}`,
         notification_type: 'assignment',
+        target_role: 'officer',
         is_read: false,
       },
       {
@@ -286,6 +288,7 @@ export const governanceService = {
         title: `Officer Assigned for ${params.complaint.complaint_number}`,
         message: `Your complaint has been assigned to ${params.targetOfficer.full_name} (${params.targetOfficer.designation}).`,
         notification_type: 'assignment',
+        target_role: 'citizen',
         is_read: false,
       },
     ]);
@@ -372,13 +375,14 @@ export const governanceService = {
       remarks: `Escalation ${params.decision}: ${params.notes.trim()}`,
     });
 
-    const notifications = [
+    const notifications: Array<Record<string, unknown>> = [
       {
         user_id: params.complaint.citizen_id,
         complaint_id: params.complaint.id,
         title: `Escalation Update: ${params.complaint.complaint_number}`,
         message: `Your complaint escalation status was marked "${params.decision}".`,
         notification_type: 'escalation' as const,
+        target_role: 'citizen',
         is_read: false,
       },
     ];
@@ -390,11 +394,36 @@ export const governanceService = {
         title: `Approved Escalation: ${params.complaint.complaint_number}`,
         message: params.notes.trim(),
         notification_type: 'escalation' as const,
+        target_role: 'supervisor',
         is_read: false,
       });
     }
 
-    await supabase.from('notifications').insert(notifications);
+    if (params.complaint.assigned_officer_id) {
+      try {
+        const { data: offRow } = await supabase
+          .from('officers')
+          .select('user_id')
+          .eq('id', params.complaint.assigned_officer_id)
+          .eq('is_active', true)
+          .maybeSingle();
+        if (offRow?.user_id && offRow.user_id !== params.actorUserId) {
+          notifications.push({
+            user_id: offRow.user_id,
+            complaint_id: params.complaint.id,
+            title: `Supervisor Escalation Response: ${params.complaint.complaint_number}`,
+            message: `Decision (${params.decision}): ${params.notes.trim()}`,
+            notification_type: 'escalation' as const,
+            target_role: 'officer',
+            is_read: false,
+          });
+        }
+      } catch {
+        // Non-blocking: citizen & supervisor notices still send cleanly
+      }
+    }
+
+    await insertRoleNotifications(notifications);
     return { data: updatedComplaint, error: null };
   },
 
@@ -445,7 +474,7 @@ export const governanceService = {
       remarks: `${actionLabel}: ${params.notes.trim()}`,
     });
 
-    const notices = [
+    const notices: Array<Record<string, unknown>> = [
       {
         user_id: params.complaint.citizen_id,
         complaint_id: params.complaint.id,
@@ -455,6 +484,7 @@ export const governanceService = {
             : `Complaint Reopened: ${params.complaint.complaint_number}`,
         message: params.notes.trim(),
         notification_type: params.decision === 'closed' ? ('resolution' as const) : ('status_update' as const),
+        target_role: 'citizen',
         is_read: false,
       },
     ];
@@ -469,11 +499,12 @@ export const governanceService = {
             : `Action Required — Reopened: ${params.complaint.complaint_number}`,
         message: params.notes.trim(),
         notification_type: 'status_update',
+        target_role: 'officer',
         is_read: false,
       });
     }
 
-    await supabase.from('notifications').insert(notices);
+    await insertRoleNotifications(notices);
     return { data: updated as Complaint, error: null };
   },
 
@@ -622,14 +653,43 @@ export const governanceService = {
       remarks: `Supervisor dispute review (${params.decision.replace(/_/g, ' ')}): ${params.notes.trim()}`,
     });
 
-    await supabase.from('notifications').insert({
-      user_id: params.complaint.citizen_id,
-      complaint_id: params.complaint.id,
-      title: `Supervisor Reviewed Verification: ${params.complaint.complaint_number}`,
-      message: params.notes.trim(),
-      notification_type: 'status_update',
-      is_read: false,
-    });
+    const disputeNotices: Array<Record<string, unknown>> = [
+      {
+        user_id: params.complaint.citizen_id,
+        complaint_id: params.complaint.id,
+        title: `Supervisor Reviewed Verification: ${params.complaint.complaint_number}`,
+        message: params.notes.trim(),
+        notification_type: 'status_update',
+        target_role: 'citizen',
+        is_read: false,
+      },
+    ];
+
+    if (params.complaint.assigned_officer_id) {
+      try {
+        const { data: offRow } = await supabase
+          .from('officers')
+          .select('user_id')
+          .eq('id', params.complaint.assigned_officer_id)
+          .eq('is_active', true)
+          .maybeSingle();
+        if (offRow?.user_id && offRow.user_id !== params.actorUserId) {
+          disputeNotices.push({
+            user_id: offRow.user_id,
+            complaint_id: params.complaint.id,
+            title: `Supervisor Escalation Response: ${params.complaint.complaint_number}`,
+            message: `Supervisor decision (${params.decision.replace(/_/g, ' ')}): ${params.notes.trim()}`,
+            notification_type: params.decision === 'confirmed_reopen' ? 'escalation' : 'status_update',
+            target_role: 'officer',
+            is_read: false,
+          });
+        }
+      } catch {
+        // Non-blocking
+      }
+    }
+
+    await insertRoleNotifications(disputeNotices);
 
     return { data: null, error: null };
   },

@@ -129,7 +129,7 @@ class ComplaintRoutingService:
         main_dept_id = target_dept.get("main_department_id") if target_dept else None
         family_dept_ids = {d_id for d_id in (plan.department_id, main_dept_id) if d_id}
 
-        # 1. Notify assigned officer
+        # 1. Notify assigned officer (tagged strictly with recipient role)
         assigned_officer_row = next((o for o in all_officers if o["id"] == plan.officer_id), None)
         if assigned_officer_row:
             off_uid = assigned_officer_row["user_id"]
@@ -146,6 +146,7 @@ class ComplaintRoutingService:
                     ),
                     "message": plan.explanation,
                     "notification_type": "alert" if severity == "High" else "assignment",
+                    "target_role": role_by_user.get(off_uid, "officer"),
                     "is_read": False,
                 },
             )
@@ -172,24 +173,26 @@ class ComplaintRoutingService:
                             ),
                             "message": plan.explanation,
                             "notification_type": "alert" if (severity == "High" or plan.used_fallback) else "assignment",
+                            "target_role": "department_head",
                             "is_read": False,
                         },
                     )
 
-        # 3. Identify supervisor(s) for high-severity escalation or fallback alerts
-        supervisor_user_id: Optional[str] = None
+        # 3. Identify supervisor(s) in matching zone for high-severity escalation or fallback alerts
+        zone_supervisor_ids: List[str] = []
         if assigned_officer_row and assigned_officer_row.get("escalation_supervisor_id"):
-            supervisor_user_id = str(assigned_officer_row["escalation_supervisor_id"])
-        else:
-            for off in all_officers:
-                if not off.get("is_active"):
-                    continue
-                uid = off["user_id"]
-                if role_by_user.get(uid) == "supervisor" and (
-                    zone_id is None or off.get("zone_id") == zone_id
-                ):
-                    supervisor_user_id = uid
-                    break
+            zone_supervisor_ids.append(str(assigned_officer_row["escalation_supervisor_id"]))
+        for off in all_officers:
+            if not off.get("is_active"):
+                continue
+            uid = str(off["user_id"])
+            if role_by_user.get(uid) == "supervisor" and (
+                zone_id is None or off.get("zone_id") == zone_id
+            ):
+                if uid not in zone_supervisor_ids:
+                    zone_supervisor_ids.append(uid)
+
+        supervisor_user_id: Optional[str] = zone_supervisor_ids[0] if zone_supervisor_ids else None
 
         escalated = False
         if severity == "High" and supervisor_user_id:
@@ -203,33 +206,37 @@ class ComplaintRoutingService:
                     "reason": f"High-severity complaint ({category}) auto-escalated during automated routing.",
                 },
             )
-            if supervisor_user_id not in notified_users:
-                notified_users.add(supervisor_user_id)
-                await client.insert_row(
-                    "notifications",
-                    {
-                        "user_id": supervisor_user_id,
-                        "complaint_id": complaint_id,
-                        "title": f"[HIGH SEVERITY ESCALATION] {complaint_number}",
-                        "message": plan.explanation,
-                        "notification_type": "escalation",
-                        "is_read": False,
-                    },
-                )
+            for sup_uid in zone_supervisor_ids:
+                if sup_uid not in notified_users:
+                    notified_users.add(sup_uid)
+                    await client.insert_row(
+                        "notifications",
+                        {
+                            "user_id": sup_uid,
+                            "complaint_id": complaint_id,
+                            "title": f"[HIGH SEVERITY ESCALATION] {complaint_number}",
+                            "message": plan.explanation,
+                            "notification_type": "escalation",
+                            "target_role": "supervisor",
+                            "is_read": False,
+                        },
+                    )
         elif (plan.used_fallback or plan.routing_status in ("department_assigned", "central_review_queue")) and supervisor_user_id:
-            if supervisor_user_id not in notified_users:
-                notified_users.add(supervisor_user_id)
-                await client.insert_row(
-                    "notifications",
-                    {
-                        "user_id": supervisor_user_id,
-                        "complaint_id": complaint_id,
-                        "title": f"Routing Review Alert: {complaint_number}",
-                        "message": plan.explanation,
-                        "notification_type": "alert",
-                        "is_read": False,
-                    },
-                )
+            for sup_uid in zone_supervisor_ids:
+                if sup_uid not in notified_users:
+                    notified_users.add(sup_uid)
+                    await client.insert_row(
+                        "notifications",
+                        {
+                            "user_id": sup_uid,
+                            "complaint_id": complaint_id,
+                            "title": f"Routing Review Alert: {complaint_number}",
+                            "message": plan.explanation,
+                            "notification_type": "alert",
+                            "target_role": "supervisor",
+                            "is_read": False,
+                        },
+                    )
 
         # 4. If routed to central review queue (or unassigned dept queue with no active head), inform administrators
         if plan.routing_status == "central_review_queue" or (
@@ -250,6 +257,7 @@ class ComplaintRoutingService:
                             ),
                             "message": plan.explanation,
                             "notification_type": "alert",
+                            "target_role": "admin",
                             "is_read": False,
                         },
                     )

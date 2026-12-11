@@ -47,6 +47,16 @@ export function OfficerQueuePage() {
   const hasValidOfficerScope = Boolean(profile?.officer && profile.officer.is_active);
 
   const complaintsQuery = useCallback(() => complaintService.listScopedComplaints(100), []);
+  const categoriesQuery = useCallback(async () => {
+    if (!complaintService.listCategories) {
+      return { data: [], error: null };
+    }
+    try {
+      return await complaintService.listCategories();
+    } catch {
+      return { data: [], error: null };
+    }
+  }, []);
   const wardsQuery = useCallback(() => wardService.listWards(), []);
   const zonesQuery = useCallback(async () => {
     if (!wardService.listZones) {
@@ -60,6 +70,9 @@ export function OfficerQueuePage() {
   }, []);
 
   const { data, error, isLoading, refetch } = useAsyncQuery(complaintsQuery, {
+    enabled: hasValidOfficerScope,
+  });
+  const { data: categoriesData } = useAsyncQuery(categoriesQuery, {
     enabled: hasValidOfficerScope,
   });
   const { data: wardsData } = useAsyncQuery(wardsQuery, { enabled: hasValidOfficerScope });
@@ -108,10 +121,20 @@ export function OfficerQueuePage() {
   const [dateFilter, setDateFilter] = useState('');
   const [sortBy, setSortBy] = useState<SortOption>('priority');
 
-  const categoryOptions = useMemo(
-    () => Array.from(new Set(complaints.map((c) => c.category))).sort(),
-    [complaints],
-  );
+  const categoryOptions = useMemo(() => {
+    const names = new Set<string>();
+    for (const cat of categoriesData ?? []) {
+      if (cat.category_name) {
+        names.add(cat.category_name);
+      }
+    }
+    for (const c of complaints) {
+      if (c.category) {
+        names.add(c.category);
+      }
+    }
+    return Array.from(names).sort();
+  }, [categoriesData, complaints]);
 
   const filteredAndSorted = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();

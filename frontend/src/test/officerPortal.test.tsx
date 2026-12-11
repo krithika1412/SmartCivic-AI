@@ -23,10 +23,12 @@ vi.mock('@/components/maps/CivicLocationMap', () => ({
 
 const mockListAssigned = vi.fn();
 const mockListScoped = vi.fn();
+const mockListCategories = vi.fn();
 vi.mock('@/services/complaintService', () => ({
   complaintService: {
     listAssignedComplaints: (...args: unknown[]) => mockListAssigned(...args),
     listScopedComplaints: (...args: unknown[]) => mockListScoped(...args),
+    listCategories: (...args: unknown[]) => mockListCategories(...args),
   },
 }));
 
@@ -291,6 +293,7 @@ describe('OfficerQueuePage', () => {
   beforeEach(() => {
     mockListScoped.mockResolvedValue({ data: queueItems, error: null });
     mockListWards.mockResolvedValue({ data: wards, error: null });
+    mockListCategories.mockResolvedValue({ data: [], error: null });
   });
 
   it('supports searching, filtering by ward/severity/status, and sorting by priority vs SLA', async () => {
@@ -623,5 +626,60 @@ describe('OfficerComplaintDetailPage', () => {
     expect(screen.getByText(/42 East Avenue, Ward 1/i)).toBeInTheDocument();
     expect(screen.getByText(/AI Severity: High/i)).toBeInTheDocument();
     expect(screen.getByLabelText('Filter by zone')).toBeInTheDocument();
+  });
+
+  it('displays all 5 active complaint categories in All Categories dropdown regardless of officer department scope', async () => {
+    mockListCategories.mockResolvedValue({
+      data: [
+        { id: 'cat-1', category_name: 'Parks & Trees', subcategories: [], default_department_id: 'dept-parks', active: true },
+        { id: 'cat-2', category_name: 'Roads & Traffic', subcategories: [], default_department_id: 'dept-pwd', active: true },
+        { id: 'cat-3', category_name: 'Sanitation & Waste', subcategories: [], default_department_id: 'dept-san', active: true },
+        { id: 'cat-4', category_name: 'Street Lighting', subcategories: [], default_department_id: 'dept-elec', active: true },
+        { id: 'cat-5', category_name: 'Water Supply', subcategories: [], default_department_id: 'dept-water', active: true },
+      ],
+      error: null,
+    });
+    mockListScoped.mockResolvedValue({
+      data: [
+        makeComplaint({
+          id: 'pwd-1',
+          complaint_number: 'SC-2026-4001',
+          category: 'Roads & Traffic',
+          title: 'Damaged culvert near W-01',
+          ward_id: 'ward-1',
+          zone_id: 'zone-1',
+        }),
+      ],
+      error: null,
+    });
+    mockListWards.mockResolvedValue({
+      data: [{ id: 'ward-1', ward_number: 'W-01', ward_name: 'Central', zone_id: 'zone-1', is_active: true }],
+      error: null,
+    });
+
+    render(
+      <MemoryRouter>
+        <AuthContext.Provider value={makeAuthValue()}>
+          <OfficerQueuePage />
+        </AuthContext.Provider>
+      </MemoryRouter>,
+    );
+
+    const categorySelect = (await screen.findByLabelText('Filter by category')) as HTMLSelectElement;
+    await waitFor(() => {
+      const optionLabels = Array.from(categorySelect.options).map((opt) => opt.textContent);
+      expect(optionLabels).toEqual([
+        'All Categories',
+        'Parks & Trees',
+        'Roads & Traffic',
+        'Sanitation & Waste',
+        'Street Lighting',
+        'Water Supply',
+      ]);
+    });
+
+    // Filtering by another category never exposes out-of-scope complaints
+    fireEvent.change(categorySelect, { target: { value: 'Water Supply' } });
+    expect(screen.getByText('Work Orders in Scope (0)')).toBeInTheDocument();
   });
 });

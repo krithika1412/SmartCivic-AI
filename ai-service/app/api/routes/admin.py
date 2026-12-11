@@ -6,7 +6,20 @@ from fastapi import APIRouter, Depends, Header, HTTPException, status
 from app.core.config import Settings, get_settings
 from app.core.security import validate_safe_id
 from app.core.supabase_client import SupabaseBackendClient
-from app.schemas.admin import AdminCreateStaffRequest, AdminCreateStaffResponse
+from app.schemas.admin import (
+    AdminCreateStaffRequest,
+    AdminCreateStaffResponse,
+    BulkOfficerCreateRequest,
+    BulkOfficerCreateResponse,
+    BulkOfficerPlanRequest,
+    BulkOfficerPreviewResponse,
+    BulkOfficerVerificationReport,
+)
+from app.services.bulk_officer_service import (
+    execute_bulk_ward_officers_creation,
+    get_bulk_officer_verification_report,
+    preview_bulk_ward_officers,
+)
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1/admin", tags=["admin-auth"])
@@ -64,10 +77,20 @@ async def create_staff_account(
     _, client = admin_ctx
 
     if payload.role in STAFF_ROLES:
-        if not payload.department_id or not payload.zone_id or not (payload.designation and payload.designation.strip()):
+        requires_dept = payload.role in {"officer", "department_head"}
+        if (
+            not payload.zone_id
+            or not (payload.designation and payload.designation.strip())
+            or (requires_dept and not payload.department_id)
+        ):
+            detail = (
+                "Supervisors require zone_id and designation (department_id is optional for zone-wide access)."
+                if payload.role == "supervisor"
+                else "Officers and department heads require department_id, zone_id, and designation."
+            )
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="Staff roles (officer, department_head, supervisor) require department_id, zone_id, and designation.",
+                detail=detail,
             )
         if payload.ward_id:
             ward_rows = await client.select(
@@ -113,11 +136,12 @@ async def create_staff_account(
 
     officer_id: Optional[str] = None
     if payload.role in STAFF_ROLES:
+        resolved_dept_id = payload.department_id.strip() if payload.department_id else None
         officer_rows = await client.upsert_rows(
             "officers",
             {
                 "user_id": user_id,
-                "department_id": payload.department_id,
+                "department_id": resolved_dept_id,
                 "zone_id": payload.zone_id,
                 "ward_id": payload.ward_id or None,
                 "designation": payload.designation.strip() if payload.designation else "Staff Officer",
@@ -129,6 +153,51 @@ async def create_staff_account(
         )
         if officer_rows:
             officer_id = str(officer_rows[0]["id"])
+
+        if payload.role == "supervisor":
+            existing_assignments = await client.select(
+                "supervisor_assignments",
+                select_cols="id,zone_id,ward_id,department_id,is_active",
+                filters={"user_id": f"eq.{user_id}"},
+            )
+            target_ward = payload.ward_id or None
+            matched_id: Optional[str] = None
+            stale_active_ids: list[str] = []
+            for row in existing_assignments:
+                is_match = (
+                    row.get("zone_id") == payload.zone_id
+                    and row.get("ward_id") == target_ward
+                    and row.get("department_id") == resolved_dept_id
+                )
+                if is_match:
+                    matched_id = str(row["id"])
+                elif row.get("is_active"):
+                    stale_active_ids.append(str(row["id"]))
+
+            for stale_id in stale_active_ids:
+                await client.update_rows(
+                    "supervisor_assignments",
+                    {"is_active": False},
+                    {"id": f"eq.{stale_id}"},
+                )
+
+            if matched_id:
+                await client.update_rows(
+                    "supervisor_assignments",
+                    {"is_active": True},
+                    {"id": f"eq.{matched_id}"},
+                )
+            else:
+                await client.insert_row(
+                    "supervisor_assignments",
+                    {
+                        "user_id": user_id,
+                        "zone_id": payload.zone_id,
+                        "ward_id": target_ward,
+                        "department_id": resolved_dept_id,
+                        "is_active": True,
+                    },
+                )
 
     return AdminCreateStaffResponse(
         user_id=user_id,
@@ -172,3 +241,45 @@ async def reset_user_account_access(
         "email": target_email,
         "message": f"Secure password recovery link sent to {target_email}.",
     }
+
+
+@router.post("/staff/bulk-officers/preview", response_model=BulkOfficerPreviewResponse)
+async def preview_bulk_officers_endpoint(
+    payload: BulkOfficerPlanRequest,
+    admin_ctx: tuple[str, SupabaseBackendClient] = Depends(require_verified_admin),
+) -> BulkOfficerPreviewResponse:
+    """Preview one officer account per active department_ward_mapping without modifying Supabase."""
+    _, client = admin_ctx
+    return await preview_bulk_ward_officers(
+        client,
+        email_domain=payload.email_domain,
+        email_prefix=payload.email_prefix,
+    )
+
+
+@router.post("/staff/bulk-officers/create", response_model=BulkOfficerCreateResponse, status_code=status.HTTP_201_CREATED)
+async def create_bulk_officers_endpoint(
+    payload: BulkOfficerCreateRequest,
+    admin_ctx: tuple[str, SupabaseBackendClient] = Depends(require_verified_admin),
+) -> BulkOfficerCreateResponse:
+    """Provision missing ward-department officer accounts after explicit admin confirmation."""
+    if not payload.confirm:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Explicit admin confirmation (confirm=true) is required before bulk officer creation.",
+        )
+    _, client = admin_ctx
+    return await execute_bulk_ward_officers_creation(
+        client,
+        email_domain=payload.email_domain,
+        email_prefix=payload.email_prefix,
+    )
+
+
+@router.get("/staff/bulk-officers/verification-report", response_model=BulkOfficerVerificationReport)
+async def bulk_officers_verification_report_endpoint(
+    admin_ctx: tuple[str, SupabaseBackendClient] = Depends(require_verified_admin),
+) -> BulkOfficerVerificationReport:
+    """Return ward and department active officer counts against department_ward_mapping."""
+    _, client = admin_ctx
+    return await get_bulk_officer_verification_report(client)

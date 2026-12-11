@@ -32,7 +32,7 @@ export type NotificationType =
 export interface OfficerProfile {
   id: string;
   user_id: string;
-  department_id: string;
+  department_id: string | null;
   ward_id?: string | null;
   zone_id: string;
   designation: string;

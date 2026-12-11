@@ -32,6 +32,10 @@ vi.mock('@/services/aiAnalysisService', () => ({
 }));
 
 const mockListUsersWithOfficers = vi.fn();
+const mockCreateStaffAccount = vi.fn();
+const mockPreviewBulkWardOfficers = vi.fn();
+const mockCreateBulkWardOfficers = vi.fn();
+const mockGetBulkOfficerVerificationReport = vi.fn();
 const mockToggleOfficerActive = vi.fn();
 const mockResetUserAccess = vi.fn();
 const mockCorrectCategory = vi.fn();
@@ -39,7 +43,11 @@ vi.mock('@/services/adminService', () => ({
   adminService: {
     listUsersWithOfficers: (...args: unknown[]) => mockListUsersWithOfficers(...args),
     updateUserRoleAndScope: vi.fn().mockResolvedValue({ data: null, error: null }),
-    createStaffAccount: vi.fn().mockResolvedValue({ data: null, error: null }),
+    createStaffAccount: (...args: unknown[]) => mockCreateStaffAccount(...args),
+    previewBulkWardOfficers: (...args: unknown[]) => mockPreviewBulkWardOfficers(...args),
+    createBulkWardOfficers: (...args: unknown[]) => mockCreateBulkWardOfficers(...args),
+    getBulkOfficerVerificationReport: (...args: unknown[]) =>
+      mockGetBulkOfficerVerificationReport(...args),
     toggleOfficerActive: (...args: unknown[]) => mockToggleOfficerActive(...args),
     resetUserAccess: (...args: unknown[]) => mockResetUserAccess(...args),
     correctComplaintCategory: (...args: unknown[]) => mockCorrectCategory(...args),
@@ -241,6 +249,17 @@ beforeEach(() => {
     error: null,
   });
   mockToggleOfficerActive.mockResolvedValue({ data: null, error: null });
+  mockCreateStaffAccount.mockResolvedValue({
+    data: {
+      user_id: 'sup-new-1',
+      email: 'supervisor.central@civic.gov',
+      full_name: 'Central Zone Supervisor',
+      role: 'supervisor',
+      officer_id: 'off-sup-1',
+      message: 'Account created.',
+    },
+    error: null,
+  });
   mockResetUserAccess.mockResolvedValue({
     data: { user_id: 'u-off-1', email: 'karthik@civic.gov', message: 'Recovery email sent' },
     error: null,
@@ -329,6 +348,256 @@ describe('AdminUsersPage', () => {
     await waitFor(() => {
       expect(mockResetUserAccess).toHaveBeenCalledWith('u-off-1', 'tok-admin');
     });
+  });
+
+  it('allows creating a zone-wide supervisor without restricting to a department', async () => {
+    render(
+      <MemoryRouter>
+        <AuthContext.Provider value={makeAuth()}>
+          <AdminUsersPage />
+        </AuthContext.Provider>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('Officer Karthik')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Create Staff Account/i }));
+
+    fireEvent.change(screen.getByLabelText('Full Name'), {
+      target: { value: 'Central Zone Supervisor' },
+    });
+    fireEvent.change(screen.getByLabelText('Official Email'), {
+      target: { value: 'supervisor.central@civic.gov' },
+    });
+    fireEvent.change(screen.getByLabelText('Temporary Password'), {
+      target: { value: 'Password123!' },
+    });
+    fireEvent.change(screen.getByLabelText('Assigned Role'), {
+      target: { value: 'supervisor' },
+    });
+    fireEvent.change(screen.getByLabelText('Designation'), {
+      target: { value: 'Zone Supervisor' },
+    });
+
+    expect(
+      screen.getByRole('option', { name: 'All Departments in Zone (Zone-Wide)' }),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Provision Staff Account/i }));
+
+    await waitFor(() => {
+      expect(mockCreateStaffAccount).toHaveBeenCalledWith(
+        expect.objectContaining({
+          email: 'supervisor.central@civic.gov',
+          role: 'supervisor',
+          zoneId: 'zone-1',
+          departmentId: undefined,
+          designation: 'Zone Supervisor',
+        }),
+        'tok-admin',
+      );
+    });
+  });
+
+  it('rejects supervisor provisioning when zone is missing', async () => {
+    render(
+      <MemoryRouter>
+        <AuthContext.Provider value={makeAuth()}>
+          <AdminUsersPage />
+        </AuthContext.Provider>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('Officer Karthik')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Create Staff Account/i }));
+
+    fireEvent.change(screen.getByLabelText('Full Name'), {
+      target: { value: 'Supervisor Missing Zone' },
+    });
+    fireEvent.change(screen.getByLabelText('Official Email'), {
+      target: { value: 'sup.nozone@civic.gov' },
+    });
+    fireEvent.change(screen.getByLabelText('Temporary Password'), {
+      target: { value: 'Password123!' },
+    });
+    fireEvent.change(screen.getByLabelText('Assigned Role'), {
+      target: { value: 'supervisor' },
+    });
+    fireEvent.change(screen.getByLabelText('Designation'), {
+      target: { value: 'Zone Supervisor' },
+    });
+    fireEvent.change(screen.getByLabelText('Zone'), {
+      target: { value: '' },
+    });
+
+    const form = screen.getByRole('button', { name: /Provision Staff Account/i }).closest('form');
+    expect(form).not.toBeNull();
+    fireEvent.submit(form!);
+
+    expect(mockCreateStaffAccount).not.toHaveBeenCalled();
+  });
+
+  it('previews 30 ward-department officers, requires confirmation, executes creation, and renders verification report', async () => {
+    const sampleReportBefore = {
+      total_expected_mappings: 30,
+      total_covered_mappings: 1,
+      total_active_ward_officers: 1,
+      coverage_complete: false,
+      counts_by_ward: [
+        { ward_id: 'w1', ward_number: 'W-01', ward_name: 'Civic Center', zone_code: 'ZN-CENTRAL', officer_count: 1, expected_count: 5 },
+      ],
+      counts_by_department: [
+        { department_id: 'd-roads', department_code: 'DEPT-ROADS', department_name: 'Roads', officer_count: 1, expected_count: 6 },
+      ],
+    };
+    const sampleReportAfter = {
+      ...sampleReportBefore,
+      total_covered_mappings: 30,
+      total_active_ward_officers: 30,
+      coverage_complete: true,
+      counts_by_ward: [
+        { ward_id: 'w1', ward_number: 'W-01', ward_name: 'Civic Center', zone_code: 'ZN-CENTRAL', officer_count: 5, expected_count: 5 },
+      ],
+      counts_by_department: [
+        { department_id: 'd-roads', department_code: 'DEPT-ROADS', department_name: 'Roads', officer_count: 6, expected_count: 6 },
+      ],
+    };
+
+    mockPreviewBulkWardOfficers.mockResolvedValue({
+      data: {
+        total_mappings: 30,
+        will_create_count: 29,
+        skipped_count: 1,
+        items: [
+          {
+            mapping_id: 'm-1',
+            department_id: 'd-roads',
+            department_code: 'DEPT-ROADS',
+            department_name: 'Roads',
+            ward_id: 'w1',
+            ward_number: 'W-01',
+            ward_name: 'Civic Center',
+            zone_id: 'z-central',
+            zone_code: 'ZN-CENTRAL',
+            zone_name: 'Central Civic Zone',
+            email: 'officer.w01.roads@smartcivic.gov',
+            full_name: 'W-01 Roads Officer',
+            designation: 'W-01 Roads Officer',
+            role: 'officer',
+            is_active: true,
+            action: 'skip_existing_mapping',
+            skip_reason: 'Existing officer already mapped.',
+            existing_officer_id: 'off-1',
+          },
+          {
+            mapping_id: 'm-2',
+            department_id: 'd-water',
+            department_code: 'DEPT-WATER',
+            department_name: 'Water Supply',
+            ward_id: 'w1',
+            ward_number: 'W-01',
+            ward_name: 'Civic Center',
+            zone_id: 'z-central',
+            zone_code: 'ZN-CENTRAL',
+            zone_name: 'Central Civic Zone',
+            email: 'officer.w01.water@smartcivic.gov',
+            full_name: 'W-01 Water Supply Officer',
+            designation: 'W-01 Water Supply Officer',
+            role: 'officer',
+            is_active: true,
+            action: 'create',
+          },
+        ],
+        verification_report: sampleReportBefore,
+      },
+      error: null,
+    });
+
+    mockCreateBulkWardOfficers.mockResolvedValue({
+      data: {
+        total_mappings: 30,
+        attempted_count: 29,
+        created_count: 29,
+        skipped_count: 1,
+        failed_count: 0,
+        results: [
+          {
+            mapping_id: 'm-1',
+            department_id: 'd-roads',
+            department_code: 'DEPT-ROADS',
+            department_name: 'Roads',
+            ward_id: 'w1',
+            ward_number: 'W-01',
+            zone_id: 'z-central',
+            zone_code: 'ZN-CENTRAL',
+            email: 'officer.w01.roads@smartcivic.gov',
+            full_name: 'W-01 Roads Officer',
+            designation: 'W-01 Roads Officer',
+            status: 'skipped',
+            detail: 'Existing account preserved without modification.',
+          },
+          {
+            mapping_id: 'm-2',
+            department_id: 'd-water',
+            department_code: 'DEPT-WATER',
+            department_name: 'Water Supply',
+            ward_id: 'w1',
+            ward_number: 'W-01',
+            zone_id: 'z-central',
+            zone_code: 'ZN-CENTRAL',
+            email: 'officer.w01.water@smartcivic.gov',
+            full_name: 'W-01 Water Supply Officer',
+            designation: 'W-01 Water Supply Officer',
+            status: 'created',
+            user_id: 'new-u-2',
+            officer_id: 'new-off-2',
+            initial_password: 'Secure!BulkPass123',
+          },
+        ],
+        verification_report: sampleReportAfter,
+        message: 'Bulk provisioning finished: 29 created, 1 skipped (existing preserved), 0 failed.',
+      },
+      error: null,
+    });
+
+    render(
+      <MemoryRouter>
+        <AuthContext.Provider value={makeAuth()}>
+          <AdminUsersPage />
+        </AuthContext.Provider>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('Officer Karthik')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Bulk Provision Officers/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Load Bulk Preview/i }));
+
+    expect(await screen.findByText('Total Mappings: 30')).toBeInTheDocument();
+    expect(screen.getByText('Will Create: 29')).toBeInTheDocument();
+    expect(screen.getByText('officer.w01.water@smartcivic.gov')).toBeInTheDocument();
+    expect(mockCreateBulkWardOfficers).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: /Provision 29 Missing Officers/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /Create 29 Officers/i }));
+
+    await waitFor(() => {
+      expect(mockCreateBulkWardOfficers).toHaveBeenCalledWith(
+        expect.objectContaining({ confirm: true, emailDomain: 'smartcivic.gov' }),
+        'tok-admin',
+      );
+    });
+
+    expect(await screen.findByText('Created: 29')).toBeInTheDocument();
+    expect(screen.getByText('Covered Mappings: 30 / 30')).toBeInTheDocument();
+    expect(screen.getByText('Secure!BulkPass123')).toBeInTheDocument();
   });
 });
 

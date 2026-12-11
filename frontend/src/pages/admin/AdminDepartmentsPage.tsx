@@ -664,7 +664,9 @@ export function AdminDepartmentsPage() {
                     </thead>
                     <tbody className="divide-y divide-slate-100">
                       {workloads.map((row) => {
-                        const dept = deptMap.get(row.officer.department_id);
+                        const dept = row.officer.department_id
+                          ? deptMap.get(row.officer.department_id)
+                          : undefined;
                         const zone = zoneMap.get(row.officer.zone_id);
                         return (
                           <tr key={row.officer.id}>
@@ -675,7 +677,9 @@ export function AdminDepartmentsPage() {
                               <p className="text-xs text-slate-400">{row.officer.designation}</p>
                             </td>
                             <td className="py-2.5 pr-4 text-xs text-slate-600">
-                              {dept?.department_name ?? row.officer.department_id}
+                              {dept?.department_name ??
+                                row.officer.department_id ??
+                                'All Departments (Zone-Wide)'}
                             </td>
                             <td className="py-2.5 pr-4 text-xs text-slate-600">
                               {zone?.zone_code ?? row.officer.zone_id}

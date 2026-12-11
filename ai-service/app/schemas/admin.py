@@ -1,4 +1,4 @@
-from typing import Literal, Optional
+from typing import List, Literal, Optional
 from pydantic import BaseModel, Field
 
 StaffCreatableRole = Literal["citizen", "officer", "department_head", "supervisor", "admin"]
@@ -28,4 +28,103 @@ class AdminCreateStaffResponse(BaseModel):
     full_name: str
     role: StaffCreatableRole
     officer_id: Optional[str] = None
+    message: str
+
+
+class BulkOfficerPlanRequest(BaseModel):
+    """Parameters controlling email formatting for bulk officer preview/creation."""
+
+    email_domain: str = Field(default="smartcivic.gov", min_length=3, max_length=120)
+    email_prefix: Optional[str] = Field(default=None, max_length=64)
+
+
+class BulkOfficerCreateRequest(BulkOfficerPlanRequest):
+    """Explicit admin confirmation payload to execute bulk ward-department officer creation."""
+
+    confirm: bool = False
+
+
+class BulkOfficerPreviewItem(BaseModel):
+    mapping_id: str
+    department_id: str
+    department_code: str
+    department_name: str
+    ward_id: str
+    ward_number: str
+    ward_name: str
+    zone_id: str
+    zone_code: str
+    zone_name: str
+    email: str
+    full_name: str
+    designation: str
+    role: Literal["officer"] = "officer"
+    is_active: bool = True
+    escalation_supervisor_id: Optional[str] = None
+    action: Literal["create", "skip_existing_mapping", "skip_existing_email"]
+    skip_reason: Optional[str] = None
+    existing_officer_id: Optional[str] = None
+
+
+class WardCoverageSummary(BaseModel):
+    ward_id: str
+    ward_number: str
+    ward_name: str
+    zone_code: str
+    officer_count: int
+    expected_count: int
+
+
+class DepartmentCoverageSummary(BaseModel):
+    department_id: str
+    department_code: str
+    department_name: str
+    officer_count: int
+    expected_count: int
+
+
+class BulkOfficerVerificationReport(BaseModel):
+    total_expected_mappings: int
+    total_covered_mappings: int
+    total_active_ward_officers: int
+    coverage_complete: bool
+    counts_by_ward: List[WardCoverageSummary]
+    counts_by_department: List[DepartmentCoverageSummary]
+
+
+class BulkOfficerPreviewResponse(BaseModel):
+    total_mappings: int
+    will_create_count: int
+    skipped_count: int
+    items: List[BulkOfficerPreviewItem]
+    verification_report: BulkOfficerVerificationReport
+
+
+class BulkOfficerProvisionItemResult(BaseModel):
+    mapping_id: str
+    department_id: str
+    department_code: str
+    department_name: str
+    ward_id: str
+    ward_number: str
+    zone_id: str
+    zone_code: str
+    email: str
+    full_name: str
+    designation: str
+    status: Literal["created", "skipped", "failed"]
+    user_id: Optional[str] = None
+    officer_id: Optional[str] = None
+    initial_password: Optional[str] = None
+    detail: Optional[str] = None
+
+
+class BulkOfficerCreateResponse(BaseModel):
+    total_mappings: int
+    attempted_count: int
+    created_count: int
+    skipped_count: int
+    failed_count: int
+    results: List[BulkOfficerProvisionItemResult]
+    verification_report: BulkOfficerVerificationReport
     message: str

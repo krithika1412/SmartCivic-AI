@@ -178,6 +178,46 @@ class EndToEndSystemTests(unittest.TestCase):
         self.assertIn("notifications_select_own_or_admin", notif_sql)
         self.assertIn("get_db_user_role()", notif_sql)
 
+        sup_migration = migrations_dir / "202612110017_zone_wide_supervisor_access.sql"
+        self.assertTrue(sup_migration.exists())
+        sup_sql = sup_migration.read_text(encoding="utf-8")
+        self.assertIn("trg_officers_require_department_for_non_supervisors", sup_sql)
+        self.assertIn("chk_supervisor_assignments_zone_required", sup_sql)
+        self.assertIn("uq_supervisor_assignments_scope", sup_sql)
+        self.assertIn("is_supervisor_active", sup_sql)
+        self.assertIn("is_supervisor_in_scope", sup_sql)
+        self.assertIn("o.department_id IS NULL", sup_sql)
+        self.assertIn("o.zone_id IS NOT NULL", sup_sql)
+        self.assertIn("sa.zone_id IS NOT NULL", sup_sql)
+        self.assertIn("v_routing_changed", sup_sql)
+        self.assertIn("ARRAY['status', 'citizen_verification_status', 'reopen_count']", sup_sql)
+        self.assertIn("OLD.status NOT IN ('resolved', 'closed', 'awaiting_verification')", sup_sql)
+        self.assertIn("NEW.reopen_count = OLD.reopen_count + 1", sup_sql)
+        self.assertIn("_citizen_rpc_verification_context", sup_sql)
+        self.assertIn("REVOKE ALL ON TABLE public._citizen_rpc_verification_context FROM PUBLIC, anon, authenticated, service_role", sup_sql)
+        self.assertIn("NO FORCE ROW LEVEL SECURITY", sup_sql)
+        self.assertIn("REVOKE ALL ON FUNCTION public.enforce_staff_complaint_scope() FROM PUBLIC, anon, authenticated", sup_sql)
+        self.assertIn("REVOKE ALL ON FUNCTION public.can_access_complaint(uuid) FROM PUBLIC, anon", sup_sql)
+        self.assertIn("REVOKE ALL ON FUNCTION public.submit_citizen_resolution_verification(uuid, text, integer, text, boolean) FROM PUBLIC, anon", sup_sql)
+        self.assertIn("ctx.txid = pg_current_xact_id()", sup_sql)
+        self.assertIn("Direct citizen updates on complaints are blocked; use submit_citizen_resolution_verification().", sup_sql)
+        self.assertLess(
+            sup_sql.index("INSERT INTO public._citizen_rpc_verification_context"),
+            sup_sql.index("UPDATE public.complaints"),
+        )
+        self.assertGreater(
+            sup_sql.index("DELETE FROM public._citizen_rpc_verification_context"),
+            sup_sql.index("UPDATE public.complaints"),
+        )
+        self.assertLess(
+            sup_sql.index("Direct citizen updates on complaints are blocked; use submit_citizen_resolution_verification()."),
+            sup_sql.index("Unauthorized citizen status or verification transition"),
+        )
+        self.assertNotIn("set_config", sup_sql)
+        self.assertNotIn("current_setting", sup_sql)
+        self.assertNotIn("o.zone_id IS NULL", sup_sql)
+        self.assertNotIn("sa.zone_id IS NULL", sup_sql)
+
     def test_deployment_env_var_compatibility(self) -> None:
         cfg = Settings(
             allowed_origins="https://smartcivic.vercel.app/citizen/, https://admin.smartcivic.gov/",

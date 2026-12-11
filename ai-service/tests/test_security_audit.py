@@ -261,6 +261,240 @@ class SecurityAuditTests(unittest.TestCase):
             app.state.rate_limiter.heavy_limit = prev_limit
             app.state.rate_limiter.reset()
 
+    def test_zone_wide_supervisor_allowed_across_all_departments_in_assigned_zone(self) -> None:
+        with patch("app.api.routes.risk.SupabaseBackendClient") as client_cls:
+            inst = client_cls.return_value
+            inst.is_configured = True
+            inst.get_user_from_token = AsyncMock(return_value={"id": "sup-central"})
+            inst.update_rows = AsyncMock(return_value=[{"id": "cmp-ok", "severity": "High"}])
+            inst.insert_row = AsyncMock(return_value=[{"id": "hist-1"}])
+
+            sup_officer = {
+                "id": "off-sup-central",
+                "user_id": "sup-central",
+                "department_id": None,
+                "ward_id": None,
+                "zone_id": "zone-central",
+                "is_active": True,
+            }
+
+            # 1) Central supervisor accesses ALL operational departments inside zone-central
+            #    even when no supervisor_assignments row exists yet (falls back to active officers scope)
+            for idx, (dept_id, ward_id) in enumerate(
+                [("dept-roads", "ward-1"), ("dept-water", "ward-2"), ("dept-env", "ward-1")], start=1
+            ):
+                inst.select = AsyncMock(
+                    side_effect=[
+                        [{"id": "sup-central", "role": "supervisor"}],
+                        [
+                            {
+                                "id": f"cmp-central-{idx}",
+                                "complaint_number": f"SC-2026-910{idx}",
+                                "severity": "Medium",
+                                "ai_severity": "Medium",
+                                "human_severity": None,
+                                "assigned_department_id": dept_id,
+                                "assigned_officer_id": f"off-{dept_id}",
+                                "ward_id": ward_id,
+                                "zone_id": "zone-central",
+                                "status": "assigned",
+                            }
+                        ],
+                        [sup_officer],
+                        [],  # no supervisor_assignments rows yet
+                    ]
+                )
+                ok_resp = self.client.patch(
+                    f"/api/v1/complaints/cmp-central-{idx}/severity",
+                    headers={"Authorization": "Bearer sup-central-jwt"},
+                    json={"new_severity": "High", "reason": f"Escalated {dept_id} issue in Central Zone."},
+                )
+                self.assertEqual(ok_resp.status_code, 200, f"Expected 200 for {dept_id} in Central zone")
+
+            # 2) Central supervisor DENIED access to North Zone, South Zone, and unzoned complaints
+            for denied_zone, cid in [("zone-north", "cmp-north"), ("zone-south", "cmp-south"), (None, "cmp-unzoned")]:
+                inst.select = AsyncMock(
+                    side_effect=[
+                        [{"id": "sup-central", "role": "supervisor"}],
+                        [
+                            {
+                                "id": cid,
+                                "complaint_number": f"SC-2026-{cid}",
+                                "severity": "Low",
+                                "assigned_department_id": "dept-water",
+                                "ward_id": "ward-3" if denied_zone else None,
+                                "zone_id": denied_zone,
+                                "status": "submitted",
+                            }
+                        ],
+                        [sup_officer],
+                        [],  # supervisor_assignments empty
+                        [],  # complaint_escalations empty
+                    ]
+                )
+                denied_resp = self.client.patch(
+                    f"/api/v1/complaints/{cid}/severity",
+                    headers={"Authorization": "Bearer sup-central-jwt"},
+                    json={"new_severity": "High", "reason": "Must be denied outside Central Zone."},
+                )
+                self.assertEqual(denied_resp.status_code, 403, f"Expected 403 for zone={denied_zone}")
+
+    def test_department_head_in_scope_allowed_and_cross_department_denied(self) -> None:
+        with patch("app.api.routes.risk.SupabaseBackendClient") as client_cls:
+            inst = client_cls.return_value
+            inst.is_configured = True
+            inst.get_user_from_token = AsyncMock(return_value={"id": "head-pw"})
+            inst.update_rows = AsyncMock(return_value=[{"id": "cmp-ok", "severity": "High"}])
+            inst.insert_row = AsyncMock(return_value=[{"id": "hist-1"}])
+
+            head_officer = {
+                "id": "off-head-pw",
+                "user_id": "head-pw",
+                "department_id": "dept-pw",
+                "ward_id": None,
+                "zone_id": "zone-central",
+                "is_active": True,
+            }
+
+            # 1) Legitimate direct & child-department complaints allowed
+            inst.select = AsyncMock(
+                side_effect=[
+                    [{"id": "head-pw", "role": "department_head"}],
+                    [{"id": "cmp-pw-1", "severity": "Medium", "assigned_department_id": "dept-pw", "zone_id": "zone-central"}],
+                    [head_officer],
+                ]
+            )
+            direct_ok = self.client.patch(
+                "/api/v1/complaints/cmp-pw-1/severity",
+                headers={"Authorization": "Bearer head-pw-jwt"},
+                json={"new_severity": "High", "reason": "Confirmed direct department priority escalation."},
+            )
+            self.assertEqual(direct_ok.status_code, 200)
+
+            inst.select = AsyncMock(
+                side_effect=[
+                    [{"id": "head-pw", "role": "department_head"}],
+                    [{"id": "cmp-roads-sub", "severity": "Medium", "assigned_department_id": "dept-roads", "zone_id": "zone-central"}],
+                    [head_officer],
+                    [{"id": "dept-roads", "main_department_id": "dept-pw"}],
+                ]
+            )
+            child_ok = self.client.patch(
+                "/api/v1/complaints/cmp-roads-sub/severity",
+                headers={"Authorization": "Bearer head-pw-jwt"},
+                json={"new_severity": "High", "reason": "Confirmed sub-department escalation."},
+            )
+            self.assertEqual(child_ok.status_code, 200)
+
+            # 2) Unrelated department denied (403)
+            inst.select = AsyncMock(
+                side_effect=[
+                    [{"id": "head-pw", "role": "department_head"}],
+                    [{"id": "cmp-water-ext", "severity": "Medium", "assigned_department_id": "dept-water", "zone_id": "zone-central"}],
+                    [head_officer],
+                    [{"id": "dept-water", "main_department_id": None}],
+                ]
+            )
+            cross_dept_denied = self.client.patch(
+                "/api/v1/complaints/cmp-water-ext/severity",
+                headers={"Authorization": "Bearer head-pw-jwt"},
+                json={"new_severity": "High", "reason": "Attempted cross-department override."},
+            )
+            self.assertEqual(cross_dept_denied.status_code, 403)
+
+    def test_supervisor_denied_unauthorized_ward_department_inactive_or_null_zone(self) -> None:
+        with patch("app.api.routes.risk.SupabaseBackendClient") as client_cls:
+            inst = client_cls.return_value
+            inst.is_configured = True
+
+            # 1) Ward & department restricted supervisor_assignments governs scope even if officers is broader
+            inst.get_user_from_token = AsyncMock(return_value={"id": "sup-w1"})
+            sup_w1_officer = [{"id": "off-w1", "user_id": "sup-w1", "department_id": None, "ward_id": None, "zone_id": "zone-central", "is_active": True}]
+            restricted_sa = [{"zone_id": "zone-central", "ward_id": "ward-1", "department_id": "dept-roads", "is_active": True}]
+            inst.select = AsyncMock(
+                side_effect=[
+                    [{"id": "sup-w1", "role": "supervisor"}],
+                    [{"id": "cmp-r1", "assigned_department_id": "dept-roads", "ward_id": "ward-2", "zone_id": "zone-central"}],
+                    sup_w1_officer,
+                    restricted_sa,
+                    [],  # no escalations
+                ]
+            )
+            r_ward = self.client.patch(
+                "/api/v1/complaints/cmp-r1/severity",
+                headers={"Authorization": "Bearer sup-w1-jwt"},
+                json={"new_severity": "High", "reason": "Should be denied outside ward scope."},
+            )
+            self.assertEqual(r_ward.status_code, 403)
+
+            inst.select = AsyncMock(
+                side_effect=[
+                    [{"id": "sup-w1", "role": "supervisor"}],
+                    [{"id": "cmp-r2", "assigned_department_id": "dept-water", "ward_id": "ward-1", "zone_id": "zone-central"}],
+                    sup_w1_officer,
+                    restricted_sa,
+                    [{"id": "dept-water", "main_department_id": None}],  # parent check in _scope_matches
+                    [],  # no escalations
+                ]
+            )
+            r_dept = self.client.patch(
+                "/api/v1/complaints/cmp-r2/severity",
+                headers={"Authorization": "Bearer sup-w1-jwt"},
+                json={"new_severity": "High", "reason": "Should be denied outside department scope."},
+            )
+            self.assertEqual(r_dept.status_code, 403)
+
+            # 2a) Inconsistent state A: officers.is_active=False, supervisor_assignments.is_active=True (plus escalation) -> DENIED
+            inst.get_user_from_token = AsyncMock(return_value={"id": "sup-inact-a"})
+            inst.select = AsyncMock(
+                side_effect=[
+                    [{"id": "sup-inact-a", "role": "supervisor"}],
+                    [{"id": "cmp-z1", "assigned_department_id": "dept-roads", "ward_id": "ward-1", "zone_id": "zone-central"}],
+                    [{"id": "off-sup-dis", "user_id": "sup-inact-a", "department_id": None, "ward_id": None, "zone_id": "zone-central", "is_active": False}],
+                ]
+            )
+            inactive_a = self.client.patch(
+                "/api/v1/complaints/cmp-z1/severity",
+                headers={"Authorization": "Bearer sup-inact-a-jwt"},
+                json={"new_severity": "High", "reason": "Inactive officer row must block access even if assignment/escalation active."},
+            )
+            self.assertEqual(inactive_a.status_code, 403)
+
+            # 2b) Inconsistent state B: officers.is_active=True, supervisor_assignments.is_active=False -> DENIED (no officers/escalation bypass)
+            inst.get_user_from_token = AsyncMock(return_value={"id": "sup-inact-b"})
+            inst.select = AsyncMock(
+                side_effect=[
+                    [{"id": "sup-inact-b", "role": "supervisor"}],
+                    [{"id": "cmp-z1", "assigned_department_id": "dept-roads", "ward_id": "ward-1", "zone_id": "zone-central"}],
+                    [{"id": "off-sup-b", "user_id": "sup-inact-b", "department_id": None, "ward_id": None, "zone_id": "zone-central", "is_active": True}],
+                    [{"zone_id": "zone-central", "ward_id": None, "department_id": None, "is_active": False}],
+                ]
+            )
+            inactive_b = self.client.patch(
+                "/api/v1/complaints/cmp-z1/severity",
+                headers={"Authorization": "Bearer sup-inact-b-jwt"},
+                json={"new_severity": "High", "reason": "Inactive supervisor_assignments must block access even if officers.is_active=True."},
+            )
+            self.assertEqual(inactive_b.status_code, 403)
+
+            # 3) Supervisor with NULL zone_id never receives wildcard access
+            inst.get_user_from_token = AsyncMock(return_value={"id": "sup-nullzone"})
+            inst.select = AsyncMock(
+                side_effect=[
+                    [{"id": "sup-nullzone", "role": "supervisor"}],
+                    [{"id": "cmp-north-1", "assigned_department_id": "dept-roads", "ward_id": "ward-3", "zone_id": "zone-north"}],
+                    [{"id": "off-nullz", "user_id": "sup-nullzone", "department_id": None, "ward_id": None, "zone_id": None, "is_active": True}],
+                    [{"zone_id": None, "ward_id": None, "department_id": None, "is_active": True}],
+                    [],  # no escalations
+                ]
+            )
+            null_zone_resp = self.client.patch(
+                "/api/v1/complaints/cmp-north-1/severity",
+                headers={"Authorization": "Bearer sup-nullzone-jwt"},
+                json={"new_severity": "High", "reason": "Null zone must never grant wildcard zone access."},
+            )
+            self.assertEqual(null_zone_resp.status_code, 403)
+
 
 if __name__ == "__main__":
     unittest.main()

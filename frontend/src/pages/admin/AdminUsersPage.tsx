@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useState, type FormEvent } from 'react';
-import { KeyRound, Power, RefreshCw, Search, ShieldCheck, UserCog, UserPlus, Users, X } from 'lucide-react';
+import { KeyRound, Layers, Power, RefreshCw, Search, ShieldCheck, UserCog, UserPlus, Users, X } from 'lucide-react';
 import { toast } from 'sonner';
+import { BulkOfficerProvisionCard } from '@/components/admin/BulkOfficerProvisionCard';
 import { ConfirmDialog } from '@/components/common/ConfirmDialog';
 import { EmptyState } from '@/components/common/EmptyState';
 import { ErrorState } from '@/components/common/ErrorState';
@@ -128,11 +129,16 @@ export function AdminUsersPage() {
   const [newDesignation, setNewDesignation] = useState('');
   const [newSupervisorId, setNewSupervisorId] = useState('');
   const [isCreatingStaff, setIsCreatingStaff] = useState(false);
+  const [showBulkProvision, setShowBulkProvision] = useState(false);
 
   const openEditModal = (user: AdminUserDirectoryRow) => {
     setEditingUser(user);
     setEditRole(user.role);
-    setEditDeptId(user.officer?.department_id ?? departments[0]?.id ?? '');
+    setEditDeptId(
+      user.role === 'supervisor'
+        ? (user.officer?.department_id ?? '')
+        : (user.officer?.department_id ?? departments[0]?.id ?? ''),
+    );
     setEditZoneId(user.officer?.zone_id ?? zones[0]?.id ?? '');
     setEditWardId(user.officer?.ward_id ?? '');
     setEditDesignation(user.officer?.designation ?? '');
@@ -182,8 +188,16 @@ export function AdminUsersPage() {
       toast.error('Temporary password must be at least 8 characters.');
       return;
     }
-    if (STAFF_ROLES.includes(newRole) && (!newDeptId || !newZoneId || !newDesignation.trim())) {
-      toast.error('Staff accounts require Department, Zone, and Designation.');
+    const requiresDept = newRole === 'officer' || newRole === 'department_head';
+    if (
+      STAFF_ROLES.includes(newRole) &&
+      (!newZoneId || !newDesignation.trim() || (requiresDept && !newDeptId))
+    ) {
+      toast.error(
+        newRole === 'supervisor'
+          ? 'Zone Supervisors require Zone and Designation.'
+          : 'Officers and Department Heads require Department, Zone, and Designation.',
+      );
       return;
     }
 
@@ -275,10 +289,20 @@ export function AdminUsersPage() {
               Refresh
             </Button>
             <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setShowBulkProvision((prev) => !prev)}
+            >
+              <Layers className="h-4 w-4" />
+              {showBulkProvision ? 'Close Bulk Matrix' : 'Bulk Provision Officers'}
+            </Button>
+            <Button
               variant="accent"
               size="sm"
               onClick={() => {
-                setNewDeptId((prev) => prev || departments[0]?.id || '');
+                setNewDeptId((prev) =>
+                  newRole === 'supervisor' ? '' : prev || departments[0]?.id || '',
+                );
                 setNewZoneId((prev) => prev || zones[0]?.id || '');
                 setShowCreateForm((prev) => !prev);
               }}
@@ -289,6 +313,14 @@ export function AdminUsersPage() {
           </>
         }
       />
+
+      {showBulkProvision ? (
+        <BulkOfficerProvisionCard
+          accessToken={session?.access_token}
+          onProvisioned={refetch}
+          onClose={() => setShowBulkProvision(false)}
+        />
+      ) : null}
 
       {showCreateForm ? (
         <Card className="border-teal-200">
@@ -355,7 +387,15 @@ export function AdminUsersPage() {
                 <select
                   id="staff-role"
                   value={newRole}
-                  onChange={(e) => setNewRole(e.target.value as UserRole)}
+                  onChange={(e) => {
+                    const nextRole = e.target.value as UserRole;
+                    setNewRole(nextRole);
+                    if (nextRole === 'supervisor') {
+                      setNewDeptId('');
+                    } else if (nextRole === 'officer' || nextRole === 'department_head') {
+                      setNewDeptId((prev) => prev || departments[0]?.id || '');
+                    }
+                  }}
                   className="flex h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
                 >
                   {ALL_ROLES.map((r) => (
@@ -379,15 +419,21 @@ export function AdminUsersPage() {
                     />
                   </div>
                   <div className="space-y-1.5">
-                    <Label htmlFor="staff-dept">Department</Label>
+                    <Label htmlFor="staff-dept">
+                      {newRole === 'supervisor' ? 'Department Scope (Optional)' : 'Department'}
+                    </Label>
                     <select
                       id="staff-dept"
                       value={newDeptId}
                       onChange={(e) => setNewDeptId(e.target.value)}
                       className="flex h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
-                      required
+                      required={newRole !== 'supervisor'}
                     >
-                      <option value="">Select department</option>
+                      <option value="">
+                        {newRole === 'supervisor'
+                          ? 'All Departments in Zone (Zone-Wide)'
+                          : 'Select department'}
+                      </option>
                       {departments.map((d) => (
                         <option key={d.id} value={d.id}>
                           {d.department_name} ({d.department_code})
@@ -484,7 +530,15 @@ export function AdminUsersPage() {
                 <select
                   id="edit-role"
                   value={editRole}
-                  onChange={(e) => setEditRole(e.target.value as UserRole)}
+                  onChange={(e) => {
+                    const nextRole = e.target.value as UserRole;
+                    setEditRole(nextRole);
+                    if (nextRole === 'supervisor') {
+                      setEditDeptId('');
+                    } else if (nextRole === 'officer' || nextRole === 'department_head') {
+                      setEditDeptId((prev) => prev || departments[0]?.id || '');
+                    }
+                  }}
                   className="flex h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
                 >
                   {ALL_ROLES.map((r) => (
@@ -508,15 +562,21 @@ export function AdminUsersPage() {
                     />
                   </div>
                   <div className="space-y-1.5">
-                    <Label htmlFor="edit-dept">Department</Label>
+                    <Label htmlFor="edit-dept">
+                      {editRole === 'supervisor' ? 'Department Scope (Optional)' : 'Department'}
+                    </Label>
                     <select
                       id="edit-dept"
                       value={editDeptId}
                       onChange={(e) => setEditDeptId(e.target.value)}
                       className="flex h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
-                      required
+                      required={editRole !== 'supervisor'}
                     >
-                      <option value="">Select department</option>
+                      <option value="">
+                        {editRole === 'supervisor'
+                          ? 'All Departments in Zone (Zone-Wide)'
+                          : 'Select department'}
+                      </option>
                       {departments.map((d) => (
                         <option key={d.id} value={d.id}>
                           {d.department_name} ({d.department_code})
@@ -698,7 +758,9 @@ export function AdminUsersPage() {
                           {u.officer ? (
                             <div className="space-y-0.5">
                               <p className="font-medium text-navy-900">
-                                {dept?.department_name ?? u.officer.department_id}
+                                {dept?.department_name ??
+                                  u.officer.department_id ??
+                                  'All Departments (Zone-Wide)'}
                               </p>
                               <p className="text-slate-500">
                                 {zone?.zone_name ?? u.officer.zone_id}

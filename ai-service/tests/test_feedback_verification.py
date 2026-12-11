@@ -180,3 +180,104 @@ class FeedbackAndVerificationTests(unittest.TestCase):
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.json()["supervisor_review_status"], "confirmed_reopen")
         self.assertEqual(mock_db._tables["notifications"][0]["user_id"], "cit-owner")
+
+    def test_legitimate_verification_transitions_and_protected_fields_untouched(self) -> None:
+        # 1) accepted -> closed (reopen_count stays 0, protected fields unchanged)
+        seed_accepted = self._base_seed()
+        mock_acc = make_mock_client(seed_accepted)
+        mock_acc.get_user_from_token = AsyncMock(return_value={"id": "cit-owner"})
+        with patch("app.api.routes.complaints.SupabaseBackendClient", return_value=mock_acc):
+            r_acc = self.client.post(
+                "/api/v1/complaints/cmp-res-1/verify-resolution",
+                headers={"Authorization": "Bearer cit-owner-jwt"},
+                json={"verification_outcome": "accepted", "rating": 5},
+            )
+        self.assertEqual(r_acc.status_code, 201)
+        self.assertEqual(r_acc.json()["new_complaint_status"], "closed")
+        self.assertFalse(r_acc.json()["reopened_complaint"])
+        comp_acc = mock_acc._tables["complaints"][0]
+        self.assertEqual(comp_acc["status"], "closed")
+        self.assertEqual(comp_acc["reopen_count"], 0)
+        self.assertEqual(comp_acc["assigned_department_id"], "dept-water")
+        self.assertEqual(comp_acc["assigned_officer_id"], "off-1")
+        self.assertEqual(comp_acc["zone_id"], "zone-1")
+
+        # 2) partially_resolved -> keeps resolved status, marks pending_review, notifies staff
+        seed_partial = self._base_seed()
+        mock_part = make_mock_client(seed_partial)
+        mock_part.get_user_from_token = AsyncMock(return_value={"id": "cit-owner"})
+        with patch("app.api.routes.complaints.SupabaseBackendClient", return_value=mock_part):
+            r_part = self.client.post(
+                "/api/v1/complaints/cmp-res-1/verify-resolution",
+                headers={"Authorization": "Bearer cit-owner-jwt"},
+                json={
+                    "verification_outcome": "partially_resolved",
+                    "rating": 3,
+                    "feedback_text": "Pressure improved but minor drip remains.",
+                },
+            )
+        self.assertEqual(r_part.status_code, 201)
+        self.assertEqual(r_part.json()["new_complaint_status"], "resolved")
+        self.assertEqual(r_part.json()["supervisor_review_status"], "pending_review")
+        self.assertFalse(r_part.json()["reopened_complaint"])
+        self.assertEqual(mock_part._tables["complaints"][0]["status"], "resolved")
+        self.assertEqual(mock_part._tables["complaints"][0]["reopen_count"], 0)
+
+        # 3) not_resolved with reopen_if_not_resolved=False -> closed without increment
+        seed_no_reopen = self._base_seed()
+        mock_no_reopen = make_mock_client(seed_no_reopen)
+        mock_no_reopen.get_user_from_token = AsyncMock(return_value={"id": "cit-owner"})
+        with patch("app.api.routes.complaints.SupabaseBackendClient", return_value=mock_no_reopen):
+            r_no_reopen = self.client.post(
+                "/api/v1/complaints/cmp-res-1/verify-resolution",
+                headers={"Authorization": "Bearer cit-owner-jwt"},
+                json={
+                    "verification_outcome": "not_resolved",
+                    "rating": 2,
+                    "feedback_text": "Still damp nearby; logging without reopen.",
+                    "reopen_if_not_resolved": False,
+                },
+            )
+        self.assertEqual(r_no_reopen.status_code, 201)
+        self.assertEqual(r_no_reopen.json()["new_complaint_status"], "closed")
+        self.assertFalse(r_no_reopen.json()["reopened_complaint"])
+        self.assertEqual(mock_no_reopen._tables["complaints"][0]["reopen_count"], 0)
+
+    def test_citizen_cannot_tamper_with_protected_fields_or_pre_resolution_status(self) -> None:
+        # Attempting to verify before resolution must fail (400)
+        seed_open = self._base_seed()
+        seed_open["complaints"][0]["status"] = "assigned"
+        mock_open = make_mock_client(seed_open)
+        mock_open.get_user_from_token = AsyncMock(return_value={"id": "cit-owner"})
+        with patch("app.api.routes.complaints.SupabaseBackendClient", return_value=mock_open):
+            r_pre = self.client.post(
+                "/api/v1/complaints/cmp-res-1/verify-resolution",
+                headers={"Authorization": "Bearer cit-owner-jwt"},
+                json={"verification_outcome": "accepted", "rating": 5},
+            )
+        self.assertEqual(r_pre.status_code, 400)
+        self.assertEqual(mock_open._tables["complaints"][0]["status"], "assigned")
+
+        # Extra protected fields in payload cannot mutate department, officer, zone, or citizen_id
+        seed_tamper = self._base_seed()
+        mock_tamper = make_mock_client(seed_tamper)
+        mock_tamper.get_user_from_token = AsyncMock(return_value={"id": "cit-owner"})
+        with patch("app.api.routes.complaints.SupabaseBackendClient", return_value=mock_tamper):
+            r_tamper = self.client.post(
+                "/api/v1/complaints/cmp-res-1/verify-resolution",
+                headers={"Authorization": "Bearer cit-owner-jwt"},
+                json={
+                    "verification_outcome": "accepted",
+                    "rating": 5,
+                    "assigned_department_id": "dept-hacked",
+                    "assigned_officer_id": "off-hacked",
+                    "zone_id": "zone-north",
+                    "severity": "Low",
+                },
+            )
+        self.assertEqual(r_tamper.status_code, 201)
+        updated = mock_tamper._tables["complaints"][0]
+        self.assertEqual(updated["assigned_department_id"], "dept-water")
+        self.assertEqual(updated["assigned_officer_id"], "off-1")
+        self.assertEqual(updated["zone_id"], "zone-1")
+        self.assertEqual(updated["citizen_id"], "cit-owner")

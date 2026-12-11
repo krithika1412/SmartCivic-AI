@@ -183,32 +183,79 @@ async def verify_staff_complaint_scope(
     officer_rows = await client.select(
         "officers",
         select_cols="id,user_id,department_id,ward_id,zone_id,is_active",
-        filters={"user_id": f"eq.{staff_user_id}", "is_active": "eq.true"},
-        limit=1,
+        filters={"user_id": f"eq.{staff_user_id}"},
     )
+    if any(not row.get("is_active", False) for row in officer_rows):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Staff account is inactive and cannot access or modify complaints.",
+        )
     officer = officer_rows[0] if officer_rows else None
 
     if role == "supervisor":
+        if not officer:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Supervisor account lacks an active staff profile.",
+            )
+
         comp_id = str(complaint.get("id", ""))
         comp_zone = complaint.get("zone_id")
         comp_ward = complaint.get("ward_id")
         comp_dept = complaint.get("assigned_department_id")
 
-        if officer and (comp_zone is None or officer.get("zone_id") == comp_zone):
-            if officer.get("department_id") is None or comp_dept is None or officer.get("department_id") == comp_dept:
-                return
+        async def _scope_matches(scope_zone: Optional[str], scope_ward: Optional[str], scope_dept: Optional[str]) -> bool:
+            # Strict zone isolation: zone_id must NEVER act as a wildcard when NULL
+            zone_ok = bool(scope_zone is not None and comp_zone is not None and scope_zone == comp_zone)
+            if not zone_ok:
+                return False
+            ward_ok = scope_ward is None or (comp_ward is not None and scope_ward == comp_ward)
+            if not ward_ok:
+                return False
+            if scope_dept is None:
+                return True
+            if comp_dept is None:
+                return False
+            if scope_dept == comp_dept:
+                return True
+            dept_rows = await client.select(
+                "departments",
+                select_cols="id,main_department_id",
+                filters={"id": f"eq.{comp_dept}"},
+                limit=1,
+            )
+            return bool(dept_rows and dept_rows[0].get("main_department_id") == scope_dept)
 
         sup_assignments = await client.select(
             "supervisor_assignments",
             select_cols="zone_id,ward_id,department_id,is_active",
-            filters={"user_id": f"eq.{staff_user_id}", "is_active": "eq.true"},
+            filters={"user_id": f"eq.{staff_user_id}"},
         )
-        for sa in sup_assignments:
-            zone_ok = sa.get("zone_id") is None or sa.get("zone_id") == comp_zone
-            ward_ok = sa.get("ward_id") is None or sa.get("ward_id") == comp_ward
-            dept_ok = sa.get("department_id") is None or sa.get("department_id") == comp_dept
-            if zone_ok and ward_ok and dept_ok:
-                return
+        # Canonical activation rule:
+        #   - officers.is_active must be True (checked above)
+        #   - If supervisor_assignments rows exist, at least one must be active and ONLY
+        #     active supervisor_assignments govern scope (never fall back to officers over inactive rows)
+        #   - If no supervisor_assignments rows exist yet, fall back to active officers scope
+        if sup_assignments:
+            active_assignments = [sa for sa in sup_assignments if sa.get("is_active") is True]
+            if not active_assignments:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Supervisor assignment scope is inactive.",
+                )
+            for sa in active_assignments:
+                if await _scope_matches(
+                    sa.get("zone_id"),
+                    sa.get("ward_id"),
+                    sa.get("department_id"),
+                ):
+                    return
+        elif await _scope_matches(
+            officer.get("zone_id"),
+            officer.get("ward_id"),
+            officer.get("department_id"),
+        ):
+            return
 
         escalations = await client.select(
             "complaint_escalations",

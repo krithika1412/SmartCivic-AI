@@ -174,12 +174,16 @@ export function SupervisorDashboardPage() {
             {scopeLabels.length > 0 ? (
               scopeLabels.map((sc) => (
                 <Badge key={sc.id} variant="teal">
-                  {[sc.zoneLabel, sc.wardLabel, sc.departmentLabel].filter(Boolean).join(' • ')}
+                  {[sc.zoneLabel, sc.wardLabel, sc.departmentLabel ?? 'All Departments in Zone']
+                    .filter(Boolean)
+                    .join(' • ')}
                 </Badge>
               ))
             ) : hasOfficerScope ? (
               <Badge variant="teal">
-                Assigned Zone &amp; Department ({profile?.officer?.designation})
+                {profile?.officer?.department_id
+                  ? `Assigned Zone & Department (${profile?.officer?.designation})`
+                  : `Zone-Wide • All Departments (${profile?.officer?.designation})`}
               </Badge>
             ) : (
               <Badge variant="warning">

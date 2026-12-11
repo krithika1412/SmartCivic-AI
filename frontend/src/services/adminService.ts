@@ -39,6 +39,92 @@ export interface CreateStaffAccountResult {
   message: string;
 }
 
+export interface BulkOfficerPreviewItem {
+  mapping_id: string;
+  department_id: string;
+  department_code: string;
+  department_name: string;
+  ward_id: string;
+  ward_number: string;
+  ward_name: string;
+  zone_id: string;
+  zone_code: string;
+  zone_name: string;
+  email: string;
+  full_name: string;
+  designation: string;
+  role: 'officer';
+  is_active: boolean;
+  escalation_supervisor_id?: string | null;
+  action: 'create' | 'skip_existing_mapping' | 'skip_existing_email';
+  skip_reason?: string | null;
+  existing_officer_id?: string | null;
+}
+
+export interface WardCoverageSummary {
+  ward_id: string;
+  ward_number: string;
+  ward_name: string;
+  zone_code: string;
+  officer_count: number;
+  expected_count: number;
+}
+
+export interface DepartmentCoverageSummary {
+  department_id: string;
+  department_code: string;
+  department_name: string;
+  officer_count: number;
+  expected_count: number;
+}
+
+export interface BulkOfficerVerificationReport {
+  total_expected_mappings: number;
+  total_covered_mappings: number;
+  total_active_ward_officers: number;
+  coverage_complete: boolean;
+  counts_by_ward: WardCoverageSummary[];
+  counts_by_department: DepartmentCoverageSummary[];
+}
+
+export interface BulkOfficerPreviewResponse {
+  total_mappings: number;
+  will_create_count: number;
+  skipped_count: number;
+  items: BulkOfficerPreviewItem[];
+  verification_report: BulkOfficerVerificationReport;
+}
+
+export interface BulkOfficerProvisionItemResult {
+  mapping_id: string;
+  department_id: string;
+  department_code: string;
+  department_name: string;
+  ward_id: string;
+  ward_number: string;
+  zone_id: string;
+  zone_code: string;
+  email: string;
+  full_name: string;
+  designation: string;
+  status: 'created' | 'skipped' | 'failed';
+  user_id?: string | null;
+  officer_id?: string | null;
+  initial_password?: string | null;
+  detail?: string | null;
+}
+
+export interface BulkOfficerCreateResponse {
+  total_mappings: number;
+  attempted_count: number;
+  created_count: number;
+  skipped_count: number;
+  failed_count: number;
+  results: BulkOfficerProvisionItemResult[];
+  verification_report: BulkOfficerVerificationReport;
+  message: string;
+}
+
 const STAFF_ROLES: UserRole[] = ['officer', 'department_head', 'supervisor'];
 
 export const adminService = {
@@ -90,10 +176,17 @@ export const adminService = {
     }
 
     const isStaffRole = STAFF_ROLES.includes(input.role);
-    if (isStaffRole && (!input.departmentId || !input.zoneId || !input.designation?.trim())) {
+    const requiresDept = input.role === 'officer' || input.role === 'department_head';
+    if (
+      isStaffRole &&
+      (!input.zoneId || !input.designation?.trim() || (requiresDept && !input.departmentId))
+    ) {
       return {
         data: null,
-        error: 'Staff roles require Department, Zone, and Designation.',
+        error:
+          input.role === 'supervisor'
+            ? 'Supervisors require Zone and Designation (Department is optional for zone-wide access).'
+            : 'Officers and Department Heads require Department, Zone, and Designation.',
       };
     }
 
@@ -128,10 +221,11 @@ export const adminService = {
     }
 
     if (isStaffRole) {
+      const resolvedDeptId = input.departmentId || null;
       const { error: officerError } = await supabase.from('officers').upsert(
         {
           user_id: input.userId,
-          department_id: input.departmentId,
+          department_id: resolvedDeptId,
           zone_id: input.zoneId,
           ward_id: input.wardId || null,
           designation: input.designation!.trim(),
@@ -144,8 +238,71 @@ export const adminService = {
       if (officerError) {
         return { data: null, error: officerError.message };
       }
+
+      if (input.role === 'supervisor') {
+        const targetWardId = input.wardId || null;
+        const targetActive = input.isActive ?? true;
+        const { data: existingAssignments, error: supFetchErr } = await supabase
+          .from('supervisor_assignments')
+          .select('id, zone_id, ward_id, department_id, is_active')
+          .eq('user_id', input.userId);
+
+        if (supFetchErr) {
+          return { data: null, error: supFetchErr.message };
+        }
+
+        const rows = existingAssignments ?? [];
+        const matching = rows.find(
+          (row) =>
+            (row.zone_id ?? null) === (input.zoneId ?? null) &&
+            (row.ward_id ?? null) === targetWardId &&
+            (row.department_id ?? null) === resolvedDeptId,
+        );
+        const staleIds = rows
+          .filter((row) => row.id !== matching?.id && row.is_active)
+          .map((row) => row.id);
+
+        if (staleIds.length > 0) {
+          const { error: staleErr } = await supabase
+            .from('supervisor_assignments')
+            .update({ is_active: false })
+            .in('id', staleIds);
+          if (staleErr) {
+            return { data: null, error: staleErr.message };
+          }
+        }
+
+        if (matching) {
+          const { error: matchErr } = await supabase
+            .from('supervisor_assignments')
+            .update({ is_active: targetActive })
+            .eq('id', matching.id);
+          if (matchErr) {
+            return { data: null, error: matchErr.message };
+          }
+        } else {
+          const { error: insertErr } = await supabase.from('supervisor_assignments').insert({
+            user_id: input.userId,
+            zone_id: input.zoneId,
+            ward_id: targetWardId,
+            department_id: resolvedDeptId,
+            is_active: targetActive,
+          });
+          if (insertErr) {
+            return { data: null, error: insertErr.message };
+          }
+        }
+      } else {
+        const { error: saDeactErr } = await supabase
+          .from('supervisor_assignments')
+          .update({ is_active: false })
+          .eq('user_id', input.userId);
+        if (saDeactErr) {
+          return { data: null, error: saDeactErr.message };
+        }
+      }
     } else {
-      // If demoted/changed to citizen or admin, deactivate any existing officer record
+      // If demoted/changed to citizen or admin, deactivate any existing officer & supervisor records
       const { error: deactivateError } = await supabase
         .from('officers')
         .update({ is_active: false })
@@ -153,6 +310,14 @@ export const adminService = {
 
       if (deactivateError) {
         return { data: null, error: deactivateError.message };
+      }
+
+      const { error: saDeactErr } = await supabase
+        .from('supervisor_assignments')
+        .update({ is_active: false })
+        .eq('user_id', input.userId);
+      if (saDeactErr) {
+        return { data: null, error: saDeactErr.message };
       }
     }
 
@@ -194,6 +359,77 @@ export const adminService = {
     }
   },
 
+  async previewBulkWardOfficers(
+    options: { emailDomain?: string; emailPrefix?: string },
+    accessToken: string,
+  ): Promise<ServiceResult<BulkOfficerPreviewResponse>> {
+    try {
+      const data = await fetchAiService<BulkOfficerPreviewResponse>(
+        '/api/v1/admin/staff/bulk-officers/preview',
+        {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${accessToken}` },
+          body: JSON.stringify({
+            email_domain: options.emailDomain?.trim() || 'smartcivic.gov',
+            email_prefix: options.emailPrefix?.trim() || null,
+          }),
+        },
+      );
+      return { data, error: null };
+    } catch (err) {
+      return {
+        data: null,
+        error: err instanceof Error ? err.message : 'Failed to load bulk officer preview.',
+      };
+    }
+  },
+
+  async createBulkWardOfficers(
+    options: { emailDomain?: string; emailPrefix?: string; confirm: boolean },
+    accessToken: string,
+  ): Promise<ServiceResult<BulkOfficerCreateResponse>> {
+    try {
+      const data = await fetchAiService<BulkOfficerCreateResponse>(
+        '/api/v1/admin/staff/bulk-officers/create',
+        {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${accessToken}` },
+          body: JSON.stringify({
+            email_domain: options.emailDomain?.trim() || 'smartcivic.gov',
+            email_prefix: options.emailPrefix?.trim() || null,
+            confirm: options.confirm,
+          }),
+        },
+      );
+      return { data, error: null };
+    } catch (err) {
+      return {
+        data: null,
+        error: err instanceof Error ? err.message : 'Failed to provision bulk officer accounts.',
+      };
+    }
+  },
+
+  async getBulkOfficerVerificationReport(
+    accessToken: string,
+  ): Promise<ServiceResult<BulkOfficerVerificationReport>> {
+    try {
+      const data = await fetchAiService<BulkOfficerVerificationReport>(
+        '/api/v1/admin/staff/bulk-officers/verification-report',
+        {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${accessToken}` },
+        },
+      );
+      return { data, error: null };
+    } catch (err) {
+      return {
+        data: null,
+        error: err instanceof Error ? err.message : 'Failed to fetch verification report.',
+      };
+    }
+  },
+
   async toggleOfficerActive(userId: string, isActive: boolean): Promise<ServiceResult<null>> {
     if (!supabase) {
       return { data: null, error: 'Supabase is not configured.', isUnconfigured: true };
@@ -206,6 +442,13 @@ export const adminService = {
 
     if (error) {
       return { data: null, error: error.message };
+    }
+    const { error: saErr } = await supabase
+      .from('supervisor_assignments')
+      .update({ is_active: isActive })
+      .eq('user_id', userId);
+    if (saErr) {
+      return { data: null, error: saErr.message };
     }
     return { data: null, error: null };
   },

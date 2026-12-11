@@ -334,7 +334,9 @@ describe('Supervisor Portal', () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByText('North Zone (NZ) • W-01 — Central')).toBeInTheDocument();
+      expect(
+        screen.getByText('North Zone (NZ) • W-01 — Central • All Departments in Zone'),
+      ).toBeInTheDocument();
     });
 
     expect(screen.getByText('Zone-wise Complaint Overview')).toBeInTheDocument();
@@ -472,5 +474,54 @@ describe('StaffGovernanceDetailPage & Scope Security', () => {
         }),
       );
     });
+  });
+
+  it('displays zone-wide multi-department supervision scope when supervisor has no department restriction', async () => {
+    const zoneWideSupervisor: UserProfile = {
+      id: 'sup-central-1',
+      full_name: 'Central Supervisor',
+      email: 'supervisor.central@civic.gov',
+      role: 'supervisor',
+      officer: {
+        id: 'off-sup-central',
+        user_id: 'sup-central-1',
+        department_id: null,
+        ward_id: null,
+        zone_id: 'zone-1',
+        designation: 'Zone Supervisor',
+        availability_status: 'available',
+        is_active: true,
+      },
+    };
+
+    mockListSupervisorScopeLabels.mockResolvedValueOnce({
+      data: [{ id: 'sa-zone-1', zoneLabel: 'North Zone (NZ)', wardLabel: null, departmentLabel: null }],
+      error: null,
+    });
+    mockListScoped.mockResolvedValueOnce({
+      data: [
+        sampleComplaints[0],
+        {
+          ...sampleComplaints[1],
+          id: 'c-water-1',
+          complaint_number: 'SC-2026-3099',
+          assigned_department_id: 'dept-water',
+          category: 'Water Supply',
+          status: 'assigned',
+        },
+      ],
+      error: null,
+    });
+
+    const { SupervisorDashboardPage } = await import('@/pages/supervisor/SupervisorDashboardPage');
+    render(
+      <MemoryRouter>
+        <AuthContext.Provider value={makeAuth(zoneWideSupervisor)}>
+          <SupervisorDashboardPage />
+        </AuthContext.Provider>
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText(/North Zone \(NZ\) • All Departments in Zone/)).toBeInTheDocument();
   });
 });

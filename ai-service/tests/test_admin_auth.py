@@ -173,6 +173,100 @@ class AdminStaffAuthTests(unittest.TestCase):
             self.assertEqual(resp.status_code, 422)
             self.assertIn("zone", resp.json()["detail"].lower())
 
+    def test_admin_creates_zone_wide_supervisor_without_department(self) -> None:
+        with patch("app.api.routes.admin.SupabaseBackendClient") as client_cls:
+            instance = client_cls.return_value
+            instance.is_configured = True
+            instance.get_user_from_token = AsyncMock(return_value={"id": "admin-1"})
+            instance.select = AsyncMock(
+                side_effect=[
+                    [{"id": "admin-1", "role": "admin"}],
+                    [],  # no pre-existing supervisor_assignments
+                ]
+            )
+            instance.create_auth_user = AsyncMock(return_value={"id": "sup-central-uid"})
+            instance.upsert_rows = AsyncMock(
+                side_effect=[
+                    [{"id": "sup-central-uid", "role": "supervisor"}],
+                    [{"id": "sup-officer-row"}],
+                ]
+            )
+            instance.insert_row = AsyncMock(return_value=[{"id": "sa-row-1"}])
+
+            resp = self.client.post(
+                "/api/v1/admin/staff",
+                headers={"Authorization": "Bearer valid-admin-jwt"},
+                json={
+                    "email": "supervisor.central@smartcivic.gov",
+                    "password": "Password123!",
+                    "full_name": "Central Zone Supervisor",
+                    "role": "supervisor",
+                    "zone_id": "zone-central",
+                    "designation": "Zone Supervisor",
+                },
+            )
+            self.assertEqual(resp.status_code, 201)
+            body = resp.json()
+            self.assertEqual(body["role"], "supervisor")
+            self.assertEqual(body["officer_id"], "sup-officer-row")
+
+            officer_upsert_payload = instance.upsert_rows.await_args_list[1].args[1]
+            self.assertIsNone(officer_upsert_payload["department_id"])
+            self.assertEqual(officer_upsert_payload["zone_id"], "zone-central")
+
+            instance.insert_row.assert_awaited_once_with(
+                "supervisor_assignments",
+                {
+                    "user_id": "sup-central-uid",
+                    "zone_id": "zone-central",
+                    "ward_id": None,
+                    "department_id": None,
+                    "is_active": True,
+                },
+            )
+
+    def test_department_head_still_requires_department_id(self) -> None:
+        with patch("app.api.routes.admin.SupabaseBackendClient") as client_cls:
+            instance = client_cls.return_value
+            instance.is_configured = True
+            instance.get_user_from_token = AsyncMock(return_value={"id": "admin-1"})
+            instance.select = AsyncMock(return_value=[{"id": "admin-1", "role": "admin"}])
+
+            resp = self.client.post(
+                "/api/v1/admin/staff",
+                headers={"Authorization": "Bearer valid-admin-jwt"},
+                json={
+                    "email": "head.nodept@smartcivic.gov",
+                    "password": "Password123!",
+                    "full_name": "Head Missing Dept",
+                    "role": "department_head",
+                    "zone_id": "zone-central",
+                    "designation": "Department Head",
+                },
+            )
+            self.assertEqual(resp.status_code, 422)
+
+    def test_supervisor_without_zone_id_is_rejected(self) -> None:
+        with patch("app.api.routes.admin.SupabaseBackendClient") as client_cls:
+            instance = client_cls.return_value
+            instance.is_configured = True
+            instance.get_user_from_token = AsyncMock(return_value={"id": "admin-1"})
+            instance.select = AsyncMock(return_value=[{"id": "admin-1", "role": "admin"}])
+
+            resp = self.client.post(
+                "/api/v1/admin/staff",
+                headers={"Authorization": "Bearer valid-admin-jwt"},
+                json={
+                    "email": "sup.nozone@smartcivic.gov",
+                    "password": "Password123!",
+                    "full_name": "Supervisor No Zone",
+                    "role": "supervisor",
+                    "designation": "Zone Supervisor",
+                },
+            )
+            self.assertEqual(resp.status_code, 422)
+            self.assertIn("zone_id", resp.json()["detail"].lower())
+
 
 if __name__ == "__main__":
     unittest.main()

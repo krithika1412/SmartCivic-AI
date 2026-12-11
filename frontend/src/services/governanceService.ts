@@ -81,7 +81,7 @@ export const governanceService = {
 
     const merged: ScopedOfficerSummary[] = officers.map((off) => {
       const user = userMap.get(off.user_id);
-      const dept = deptMap.get(off.department_id);
+      const dept = off.department_id ? deptMap.get(off.department_id) : undefined;
       const ward = off.ward_id ? wardMap.get(off.ward_id) : undefined;
       const zone = zoneMap.get(off.zone_id);
       return {
@@ -224,6 +224,12 @@ export const governanceService = {
     }
     if (!params.targetOfficer.is_active) {
       return { data: null, error: 'Selected officer account is inactive.' };
+    }
+    if (!params.targetOfficer.department_id) {
+      return {
+        data: null,
+        error: 'Complaints must be assigned to an active department officer or department head.',
+      };
     }
     if (params.reason.trim().length < 5) {
       return { data: null, error: 'Provide an assignment note (minimum 5 characters).' };

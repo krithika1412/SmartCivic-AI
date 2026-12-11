@@ -528,4 +528,100 @@ describe('OfficerComplaintDetailPage', () => {
       );
     });
   });
+
+  it('requires mandatory hold reason on on_hold status transitions', () => {
+    const missingHold = validateStatusTransition({
+      currentStatus: 'in_progress',
+      nextStatus: 'on_hold',
+      remarks: 'wait',
+    });
+    expect(missingHold.valid).toBe(false);
+    expect(missingHold.error).toMatch(/hold reason/i);
+
+    const validHold = validateStatusTransition({
+      currentStatus: 'in_progress',
+      nextStatus: 'on_hold',
+      remarks: 'Awaiting underground cable shutoff clearance.',
+    });
+    expect(validHold.valid).toBe(true);
+  });
+
+  it('blocks empty dashboard and shows mapping notice when officer profile lacks active officer record', () => {
+    const unmappedAuth = makeAuthValue();
+    unmappedAuth.profile = {
+      ...officerProfile,
+      officer: null,
+    };
+
+    render(
+      <MemoryRouter>
+        <AuthContext.Provider value={unmappedAuth}>
+          <OfficerDashboardPage />
+        </AuthContext.Provider>
+      </MemoryRouter>,
+    );
+
+    expect(screen.getByText('Officer Account Mapping Required')).toBeInTheDocument();
+    expect(mockListAssigned).not.toHaveBeenCalled();
+
+    cleanup();
+
+    const inactiveAuth = makeAuthValue();
+    inactiveAuth.profile = {
+      ...officerProfile,
+      officer: {
+        ...officerProfile.officer!,
+        is_active: false,
+      },
+    };
+
+    render(
+      <MemoryRouter>
+        <AuthContext.Provider value={inactiveAuth}>
+          <OfficerQueuePage />
+        </AuthContext.Provider>
+      </MemoryRouter>,
+    );
+
+    expect(screen.getByText('Officer Assignment Deactivated')).toBeInTheDocument();
+    expect(mockListScoped).not.toHaveBeenCalled();
+  });
+
+  it('displays queue metadata (description, AI severity, address, submitted date) and filters by zone', async () => {
+    const queueWithMetadata: Complaint[] = [
+      makeComplaint({
+        id: 'qz1',
+        complaint_number: 'SC-2026-3001',
+        title: 'Broken valve chamber',
+        subcategory: 'Drinking water pipe leakage',
+        description: 'Clear water leaking across East Avenue junction.',
+        ai_severity: 'High',
+        severity: 'High',
+        status: 'assigned',
+        ward_id: 'ward-1',
+        zone_id: 'zone-1',
+        address: '42 East Avenue, Ward 1',
+      }),
+    ];
+    mockListScoped.mockResolvedValue({ data: queueWithMetadata, error: null });
+    mockListWards.mockResolvedValue({
+      data: [{ id: 'ward-1', ward_number: 'W-01', ward_name: 'Central', zone_id: 'zone-1', is_active: true }],
+      error: null,
+    });
+
+    render(
+      <MemoryRouter>
+        <AuthContext.Provider value={makeAuthValue()}>
+          <OfficerQueuePage />
+        </AuthContext.Provider>
+      </MemoryRouter>,
+    );
+
+    expect(
+      await screen.findByText(/Clear water leaking across East Avenue junction/i),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/42 East Avenue, Ward 1/i)).toBeInTheDocument();
+    expect(screen.getByText(/AI Severity: High/i)).toBeInTheDocument();
+    expect(screen.getByLabelText('Filter by zone')).toBeInTheDocument();
+  });
 });

@@ -4,8 +4,10 @@ import { ErrorState } from '@/components/common/ErrorState';
 import { LoadingState } from '@/components/common/LoadingState';
 import { PageHeader } from '@/components/common/PageHeader';
 import { GisHotspotMap, type GisMapLayerMode } from '@/components/maps/GisHotspotMap';
+import { OfficerAccountNotice } from '@/components/officer/OfficerAccountNotice';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { useAuth } from '@/contexts/AuthContext';
 import { useAsyncQuery } from '@/hooks/useAsyncQuery';
 import { buildSpatialClustersAndHotspots, hasValidCoordinates } from '@/lib/gisHotspot';
 import { complaintService } from '@/services/complaintService';
@@ -13,6 +15,9 @@ import { routingService } from '@/services/routingService';
 import { wardService } from '@/services/wardService';
 
 export function OfficerMapPage() {
+  const { profile } = useAuth();
+  const hasValidOfficerScope = Boolean(profile?.officer && profile.officer.is_active);
+
   const complaintsQuery = useCallback(() => complaintService.listScopedComplaints(150), []);
   const wardsQuery = useCallback(() => wardService.listWards(), []);
   const zonesQuery = useCallback(() => wardService.listZones(), []);
@@ -23,10 +28,10 @@ export function OfficerMapPage() {
     error: complaintsError,
     isLoading: isLoadingComplaints,
     refetch: refetchComplaints,
-  } = useAsyncQuery(complaintsQuery);
-  const { data: wardsData } = useAsyncQuery(wardsQuery);
-  const { data: zonesData } = useAsyncQuery(zonesQuery);
-  const { data: deptsData } = useAsyncQuery(deptsQuery);
+  } = useAsyncQuery(complaintsQuery, { enabled: hasValidOfficerScope });
+  const { data: wardsData } = useAsyncQuery(wardsQuery, { enabled: hasValidOfficerScope });
+  const { data: zonesData } = useAsyncQuery(zonesQuery, { enabled: hasValidOfficerScope });
+  const { data: deptsData } = useAsyncQuery(deptsQuery, { enabled: hasValidOfficerScope });
 
   const [severityFilter, setSeverityFilter] = useState('');
   const [layerMode, setLayerMode] = useState<GisMapLayerMode>('clusters');
@@ -92,7 +97,9 @@ export function OfficerMapPage() {
           </CardDescription>
         </CardHeader>
         <CardContent>
-          {isLoadingComplaints ? (
+          {!hasValidOfficerScope ? (
+            <OfficerAccountNotice profile={profile} />
+          ) : isLoadingComplaints ? (
             <LoadingState message="Loading field dispatch map..." />
           ) : complaintsError ? (
             <ErrorState message={complaintsError} onRetry={refetchComplaints} />

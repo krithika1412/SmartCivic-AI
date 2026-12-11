@@ -69,6 +69,18 @@ async def create_staff_account(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 detail="Staff roles (officer, department_head, supervisor) require department_id, zone_id, and designation.",
             )
+        if payload.ward_id:
+            ward_rows = await client.select(
+                "wards",
+                select_cols="id,zone_id,is_active",
+                filters={"id": f"eq.{payload.ward_id}"},
+                limit=1,
+            )
+            if ward_rows and ward_rows[0].get("zone_id") and str(ward_rows[0]["zone_id"]) != str(payload.zone_id):
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="Selected ward does not belong to the specified zone.",
+                )
 
     try:
         created_user = await client.create_auth_user(

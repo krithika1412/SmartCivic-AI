@@ -106,13 +106,32 @@ export const complaintService = {
       return { data: null, error: 'Supabase is not configured.', isUnconfigured: true };
     }
 
+    let effectiveCitizenId = citizenId;
+    if (typeof supabase.auth?.getUser === 'function') {
+      try {
+        const { data: authData } = await supabase.auth.getUser();
+        if (authData?.user?.id) {
+          effectiveCitizenId = authData.user.id;
+        }
+      } catch {
+        // Fall back to caller-supplied citizenId when auth client is mocked/offline
+      }
+    }
+
+    if (!effectiveCitizenId) {
+      return { data: null, error: 'You must be signed in to view your complaint history.' };
+    }
+
     const { data, error } = await supabase
       .from('complaints')
       .select('*')
-      .eq('citizen_id', citizenId)
+      .eq('citizen_id', effectiveCitizenId)
       .order('created_at', { ascending: false });
 
     if (error) {
+      if (import.meta.env.DEV) {
+        console.error('Supabase complaint history query failed:', error);
+      }
       return { data: null, error: error.message };
     }
 
@@ -361,38 +380,93 @@ export const complaintService = {
   },
 
   /**
-   * Citizen submission strictly omits severity, status, assigned_department_id, and assigned_officer_id
-   * so citizens cannot manipulate triage or assignment fields.
+   * Citizen submission strictly sets status to 'submitted' and risk_score to 0 while omitting
+   * staff/AI triage & assignment fields so RLS WITH CHECK passes without allowing tampering.
    */
   async createComplaint(input: CreateComplaintInput): Promise<ServiceResult<Complaint>> {
     if (!supabase) {
       return { data: null, error: 'Supabase is not configured.', isUnconfigured: true };
     }
 
-    const { data, error } = await supabase
-      .from('complaints')
-      .insert({
-        citizen_id: input.citizen_id,
-        title: input.title,
-        description: input.description ?? '',
-        category: input.category,
-        subcategory: input.subcategory ?? null,
-        latitude: input.latitude ?? null,
-        longitude: input.longitude ?? null,
-        address: input.address ?? null,
-        ward_id: input.ward_id ?? null,
-        zone_id: input.zone_id ?? null,
-      })
-      .select('*')
-      .single();
+    let effectiveCitizenId = input.citizen_id;
+    if (typeof supabase.auth?.getUser === 'function') {
+      try {
+        const { data: authData, error: authError } = await supabase.auth.getUser();
+        if (authData?.user?.id) {
+          effectiveCitizenId = authData.user.id;
+        } else if (typeof supabase.auth?.getSession === 'function') {
+          const { data: sessionData } = await supabase.auth.getSession();
+          if (sessionData?.session?.user?.id) {
+            effectiveCitizenId = sessionData.session.user.id;
+          } else if (authError || !effectiveCitizenId) {
+            return {
+              data: null,
+              error: 'Your login session has expired. Please sign in again before submitting a complaint.',
+            };
+          }
+        }
+      } catch {
+        // Preserve caller-supplied citizen_id when auth helper is unavailable in tests
+      }
+    }
 
-    if (error) {
+    if (!effectiveCitizenId) {
+      return {
+        data: null,
+        error: 'Unable to determine authenticated citizen ID. Please sign in again.',
+      };
+    }
+
+    const insertPayload = {
+      citizen_id: effectiveCitizenId,
+      title: input.title,
+      description: input.description ?? '',
+      category: input.category,
+      subcategory: input.subcategory ?? null,
+      status: 'submitted' as const,
+      risk_score: 0,
+      latitude: input.latitude ?? null,
+      longitude: input.longitude ?? null,
+      address: input.address ?? null,
+      ward_id: input.ward_id ?? null,
+      zone_id: input.zone_id ?? null,
+    };
+
+    const runInsert = () =>
+      supabase!.from('complaints').insert(insertPayload).select('*').single();
+
+    let { data, error } = await runInsert();
+
+    // Self-heal once if public.users row was missing (complaints_citizen_id_fkey) or owner RLS pre-sync failed
+    if (
+      error &&
+      /complaints_citizen_id_fkey|row-level security policy for table "?complaints"?/i.test(
+        error.message,
+      ) &&
+      typeof supabase.rpc === 'function'
+    ) {
+      try {
+        const rpcRes = await supabase.rpc('ensure_current_user_profile');
+        if (!rpcRes?.error) {
+          const retryRes = await runInsert();
+          data = retryRes.data;
+          error = retryRes.error;
+        }
+      } catch {
+        // Keep the original database error if helper RPC is not yet deployed
+      }
+    }
+
+    if (error || !data) {
+      const rawMsg = error?.message ?? 'Supabase did not return the saved complaint record.';
       if (import.meta.env.DEV) {
         console.error('Supabase complaint insert failed:', error);
       }
-      const msg = /complaints_citizen_id_fkey/i.test(error.message)
-        ? 'Your user profile record is still syncing in public.users. Refresh once or contact support.'
-        : error.message;
+      const msg = /complaints_citizen_id_fkey/i.test(rawMsg)
+        ? 'Your user profile record is not initialized in public.users yet. Apply migration 202612100015_fix_complaint_insert_and_history_rls.sql or contact support.'
+        : /row-level security policy/i.test(rawMsg)
+          ? `Database security policy rejected this complaint: ${rawMsg}`
+          : rawMsg;
       return { data: null, error: msg };
     }
 

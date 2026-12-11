@@ -25,6 +25,7 @@ import { LoadingState } from '@/components/common/LoadingState';
 import { PageHeader } from '@/components/common/PageHeader';
 import { ComplaintSeverityBadge, ComplaintStatusBadge } from '@/components/common/StatusBadge';
 import { CivicLocationMap } from '@/components/maps/CivicLocationMap';
+import { OfficerAccountNotice } from '@/components/officer/OfficerAccountNotice';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -49,6 +50,7 @@ export function OfficerComplaintDetailPage() {
   const { session, profile } = useAuth();
   const accessToken = session?.access_token ?? '';
   const officerUserId = profile?.id ?? '';
+  const hasValidOfficerScope = Boolean(profile?.officer && profile.officer.is_active);
 
   const workspaceQuery = useCallback(
     () => officerService.getComplaintWorkspace(id ?? ''),
@@ -59,7 +61,9 @@ export function OfficerComplaintDetailPage() {
     error: workspaceError,
     isLoading: isLoadingWorkspace,
     refetch: refetchWorkspace,
-  } = useAsyncQuery<OfficerComplaintFullDetail>(workspaceQuery, { enabled: Boolean(id) });
+  } = useAsyncQuery<OfficerComplaintFullDetail>(workspaceQuery, {
+    enabled: Boolean(id && hasValidOfficerScope),
+  });
 
   const dupQuery = useCallback(
     () => duplicateService.getOfficerDuplicateOverview(id ?? '', accessToken),
@@ -70,7 +74,7 @@ export function OfficerComplaintDetailPage() {
     isLoading: isLoadingDup,
     refetch: refetchDup,
   } = useAsyncQuery<OfficerDuplicateOverview>(dupQuery, {
-    enabled: Boolean(id && accessToken),
+    enabled: Boolean(id && accessToken && hasValidOfficerScope),
   });
 
   // Action states
@@ -319,6 +323,20 @@ export function OfficerComplaintDetailPage() {
     handleRefresh();
   };
 
+  if (!hasValidOfficerScope) {
+    return (
+      <div className="space-y-4">
+        <Link to="/officer">
+          <Button variant="outline" size="sm">
+            <ArrowLeft className="h-4 w-4" />
+            Back to Dashboard
+          </Button>
+        </Link>
+        <OfficerAccountNotice profile={profile} />
+      </div>
+    );
+  }
+
   if (isLoadingWorkspace) {
     return <LoadingState message="Loading officer resolution workspace..." />;
   }
@@ -453,7 +471,9 @@ export function OfficerComplaintDetailPage() {
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4 text-sm">
-            <p className="whitespace-pre-line text-slate-800">{complaint.description}</p>
+            <p className="whitespace-pre-line text-slate-800">
+              {complaint.description || 'Submitted via visual evidence without text description.'}
+            </p>
 
             <div className="grid gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4 sm:grid-cols-2">
               <div>
@@ -693,16 +713,24 @@ export function OfficerComplaintDetailPage() {
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="status-remarks">
-                  Remarks {effectiveNextStatus === 'rejected' ? '(Mandatory Rejection Reason)' : ''}
+                  Remarks{' '}
+                  {effectiveNextStatus === 'rejected'
+                    ? '(Mandatory Rejection Reason)'
+                    : effectiveNextStatus === 'on_hold'
+                      ? '(Mandatory Hold Reason)'
+                      : ''}
                 </Label>
                 <input
                   id="status-remarks"
                   value={statusRemarks}
                   onChange={(e) => setStatusRemarks(e.target.value)}
+                  required={effectiveNextStatus === 'rejected' || effectiveNextStatus === 'on_hold'}
                   placeholder={
                     effectiveNextStatus === 'rejected'
                       ? 'Mandatory reason for rejecting complaint...'
-                      : 'Optional notes recorded in timeline...'
+                      : effectiveNextStatus === 'on_hold'
+                        ? 'Mandatory reason for placing complaint on hold...'
+                        : 'Optional notes recorded in timeline...'
                   }
                   className="flex h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm"
                 />

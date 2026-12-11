@@ -53,6 +53,15 @@ export function validateStatusTransition(
     }
   }
 
+  if (input.nextStatus === 'on_hold') {
+    if (!input.remarks || input.remarks.trim().length < 5) {
+      return {
+        valid: false,
+        error: 'A mandatory hold reason (minimum 5 characters) is required before putting a complaint on hold.',
+      };
+    }
+  }
+
   if (input.nextStatus === 'reopened') {
     if (!input.remarks || input.remarks.trim().length < 5) {
       return {

@@ -11,6 +11,7 @@ import {
   normalizeAiBaseUrl,
 } from '@/lib/api';
 import { reverseGeocode } from '@/lib/geocoding';
+import { supabase } from '@/lib/supabase';
 import { ComplaintDetailPage } from '@/pages/citizen/ComplaintDetailPage';
 import { MyComplaintsPage } from '@/pages/citizen/MyComplaintsPage';
 import { SubmitComplaintPage } from '@/pages/citizen/SubmitComplaintPage';
@@ -604,5 +605,213 @@ describe('Complaint workflow bug fixes & enhancements', () => {
     });
     fireEvent.click(screen.getByRole('button', { name: /Review Complaint/i }));
     expect(await screen.findByText('Step 3: Review Before Submission')).toBeInTheDocument();
+  });
+
+  it('complaintService.createComplaint sets status submitted and risk_score 0 for auth user and surfaces RLS errors cleanly', async () => {
+    expect(supabase).not.toBeNull();
+    if (!supabase) return;
+
+    const getUserSpy = vi.spyOn(supabase.auth, 'getUser').mockResolvedValue({
+      data: { user: { id: 'auth-uid-999' } as User },
+      error: null,
+    });
+
+    const capturedPayloads: Record<string, unknown>[] = [];
+    const singleMock = vi.fn().mockResolvedValue({
+      data: {
+        id: 'c-auth-999',
+        complaint_number: 'SC-2026-0999',
+        citizen_id: 'auth-uid-999',
+        title: 'Overflowing drain',
+        description: 'Drainage blocked on MG Road',
+        category: 'Pending AI',
+        status: 'submitted',
+        risk_score: 0,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      },
+      error: null,
+    });
+    const selectMock = vi.fn().mockReturnValue({ single: singleMock });
+    const insertMock = vi.fn().mockImplementation((payload: Record<string, unknown>) => {
+      capturedPayloads.push(payload);
+      return { select: selectMock };
+    });
+    vi.spyOn(supabase, 'from').mockReturnValue({ insert: insertMock } as never);
+
+    const okRes = await complaintService.createComplaint({
+      citizen_id: 'stale-profile-id',
+      title: 'Overflowing drain',
+      description: 'Drainage blocked on MG Road',
+      category: 'Pending AI',
+    });
+
+    expect(getUserSpy).toHaveBeenCalled();
+    expect(okRes.error).toBeNull();
+    expect(okRes.data?.id).toBe('c-auth-999');
+    expect(capturedPayloads[0]).toMatchObject({
+      citizen_id: 'auth-uid-999',
+      status: 'submitted',
+      risk_score: 0,
+    });
+
+    // Now test RLS rejection surfaces clear DB error without faking success
+    const rlsSingleMock = vi.fn().mockResolvedValue({
+      data: null,
+      error: { message: 'new row violates row-level security policy for table "complaints"' },
+    });
+    const rlsInsertMock = vi.fn().mockReturnValue({
+      select: vi.fn().mockReturnValue({ single: rlsSingleMock }),
+    });
+    vi.spyOn(supabase, 'from').mockReturnValue({ insert: rlsInsertMock } as never);
+    const rpcSpy = vi
+      .spyOn(supabase, 'rpc')
+      .mockResolvedValue({ data: 'auth-uid-999', error: null } as never);
+
+    const failRes = await complaintService.createComplaint({
+      citizen_id: 'auth-uid-999',
+      title: 'Overflowing drain',
+      description: 'Drainage blocked on MG Road',
+      category: 'Pending AI',
+    });
+
+    expect(rpcSpy).toHaveBeenCalledWith('ensure_current_user_profile');
+    expect(failRes.data).toBeNull();
+    expect(failRes.error).toContain('new row violates row-level security policy for table "complaints"');
+  });
+
+  it('complaintService.listMyComplaints queries complaints for authenticated citizen and surfaces errors', async () => {
+    expect(supabase).not.toBeNull();
+    if (!supabase) return;
+
+    vi.spyOn(supabase.auth, 'getUser').mockResolvedValue({
+      data: { user: { id: 'auth-citizen-42' } as User },
+      error: null,
+    });
+
+    const eqArgs: unknown[] = [];
+    const orderMock = vi.fn().mockResolvedValue({
+      data: [
+        {
+          id: 'c-hist-42',
+          complaint_number: 'SC-2026-0420',
+          citizen_id: 'auth-citizen-42',
+          title: 'Broken streetlight',
+          description: 'Streetlight out near park gate',
+          category: 'Streetlights & Electrical',
+          status: 'submitted',
+          risk_score: 25,
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        },
+      ],
+      error: null,
+    });
+    const eqMock = vi.fn().mockImplementation((col: unknown, val: unknown) => {
+      eqArgs.push([col, val]);
+      return { order: orderMock };
+    });
+    const selectMock = vi.fn().mockReturnValue({ eq: eqMock });
+    vi.spyOn(supabase, 'from').mockReturnValue({ select: selectMock } as never);
+
+    const histRes = await complaintService.listMyComplaints('fallback-id');
+    expect(histRes.error).toBeNull();
+    expect(histRes.data).toHaveLength(1);
+    expect(eqArgs[0]).toEqual(['citizen_id', 'auth-citizen-42']);
+
+    // Failure case propagates exact database error
+    const errOrderMock = vi.fn().mockResolvedValue({
+      data: null,
+      error: { message: 'permission denied for table complaints' },
+    });
+    vi.spyOn(supabase, 'from').mockReturnValue({
+      select: vi.fn().mockReturnValue({
+        eq: vi.fn().mockReturnValue({ order: errOrderMock }),
+      }),
+    } as never);
+
+    const errRes = await complaintService.listMyComplaints('auth-citizen-42');
+    expect(errRes.data).toBeNull();
+    expect(errRes.error).toBe('permission denied for table complaints');
+  });
+
+  it('SubmitComplaintPage never shows "Your grievance has been recorded" when RLS rejects insert and supports image-only submissions', async () => {
+    vi.spyOn(complaintService, 'listCategories').mockResolvedValue({ data: [], error: null });
+    vi.spyOn(wardService, 'listWards').mockResolvedValue({ data: [], error: null });
+    vi.spyOn(locationService, 'reverseGeocode').mockResolvedValue({
+      address: '12th Main Road, Indiranagar',
+      city: 'Bengaluru',
+    });
+    vi.spyOn(locationService, 'resolveWardAndZone').mockResolvedValue({
+      verified: false,
+      wardId: null,
+      wardCode: null,
+      wardName: null,
+      zoneId: null,
+      zoneCode: null,
+      zoneName: null,
+      confidence: 0,
+      requiresStaffVerification: true,
+      status: 'unverified_no_boundaries',
+      message: 'No ward boundary polygons uploaded yet.',
+    });
+    vi.spyOn(aiAnalysisService, 'analyzeImages').mockResolvedValue({
+      data: {
+        total_images: 1,
+        usable_images: 1,
+        predicted_image_category: 'Road & Pothole Issues',
+        confidence: 0.87,
+        image_confidence: 0.87,
+        visible_damage_indicators: ['pothole'],
+        image_analysis_summary: 'Clear pothole damage visible.',
+        model_type: 'cv_mobilenet_v1',
+        model_loaded: true,
+        fallback_used: false,
+        results: [],
+      } as unknown as Awaited<ReturnType<typeof aiAnalysisService.analyzeImages>>['data'],
+      error: null,
+    });
+    vi.spyOn(duplicateService, 'checkDuplicates').mockResolvedValue({
+      data: {
+        status: 'clear',
+        has_potential_duplicates: false,
+        potential_duplicates: [],
+        candidates: [],
+        similarity_threshold: 0.72,
+        suggestion_threshold: 0.5,
+        max_distance_meters: 250,
+        message: 'Clear',
+      },
+      error: null,
+    });
+    vi.spyOn(complaintService, 'createComplaint').mockResolvedValue({
+      data: null,
+      error:
+        'Database security policy rejected this complaint: new row violates row-level security policy for table "complaints"',
+    });
+
+    render(
+      <AuthContext.Provider value={makeAuth('citizen')}>
+        <MemoryRouter>
+          <SubmitComplaintPage />
+        </MemoryRouter>
+      </AuthContext.Provider>,
+    );
+
+    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+    const imgFile = new File(['fake-image-bytes'], 'pothole.jpg', { type: 'image/jpeg' });
+    fireEvent.change(fileInput, { target: { files: [imgFile] } });
+
+    fireEvent.click(screen.getByRole('button', { name: /Continue to Location/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /Select Map Point/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Review Complaint/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /Submit Complaint/i }));
+
+    expect(
+      await screen.findByText(/new row violates row-level security policy for table "complaints"/i),
+    ).toBeInTheDocument();
+    expect(screen.getByText('Submission Failed')).toBeInTheDocument();
+    expect(screen.queryByText(/Your grievance has been recorded in SmartCivic AI/i)).toBeNull();
+    expect(screen.queryByText('Complaint Submitted Successfully')).toBeNull();
   });
 });

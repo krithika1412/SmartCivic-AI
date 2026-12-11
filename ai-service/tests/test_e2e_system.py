@@ -162,6 +162,15 @@ class EndToEndSystemTests(unittest.TestCase):
         ):
             self.assertIn(expected_trigger, combined_sql)
 
+        # Verify migration 0015 keeps owner-scoped complaint insert & history RLS safe
+        fix_migration = migrations_dir / "202612100015_fix_complaint_insert_and_history_rls.sql"
+        self.assertTrue(fix_migration.exists())
+        fix_sql = fix_migration.read_text(encoding="utf-8")
+        self.assertIn("complaints_insert_citizen_or_admin", fix_sql)
+        self.assertIn("complaints_select_scoped", fix_sql)
+        self.assertIn("c.citizen_id = auth.uid()", fix_sql)
+        self.assertIn("ensure_current_user_profile", fix_sql)
+
     def test_deployment_env_var_compatibility(self) -> None:
         cfg = Settings(
             allowed_origins="https://smartcivic.vercel.app/citizen/, https://admin.smartcivic.gov/",

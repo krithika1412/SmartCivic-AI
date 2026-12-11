@@ -144,6 +144,35 @@ class AdminStaffAuthTests(unittest.TestCase):
             self.assertAlmostEqual(cfg_resp.json()["similarity_threshold"], 0.78)
             self.assertEqual(cfg_resp.json()["max_distance_meters"], 300)
 
+    def test_admin_rejects_mismatched_ward_and_zone_mapping(self) -> None:
+        with patch("app.api.routes.admin.SupabaseBackendClient") as client_cls:
+            instance = client_cls.return_value
+            instance.is_configured = True
+            instance.get_user_from_token = AsyncMock(return_value={"id": "admin-1"})
+            instance.select = AsyncMock(
+                side_effect=[
+                    [{"id": "admin-1", "role": "admin"}],
+                    [{"id": "ward-south-09", "zone_id": "zone-south", "is_active": True}],
+                ]
+            )
+
+            resp = self.client.post(
+                "/api/v1/admin/staff",
+                headers={"Authorization": "Bearer valid-admin-jwt"},
+                json={
+                    "email": "officer.mismatch@smartcivic.gov",
+                    "password": "Password123!",
+                    "full_name": "Mismatch Officer",
+                    "role": "officer",
+                    "department_id": "dept-roads",
+                    "zone_id": "zone-north",
+                    "ward_id": "ward-south-09",
+                    "designation": "Inspector",
+                },
+            )
+            self.assertEqual(resp.status_code, 422)
+            self.assertIn("zone", resp.json()["detail"].lower())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -97,6 +97,27 @@ export const adminService = {
       };
     }
 
+    if (isStaffRole && input.wardId) {
+      const { data: wardRow, error: wardCheckErr } = await supabase
+        .from('wards')
+        .select('id, zone_id, is_active')
+        .eq('id', input.wardId)
+        .maybeSingle();
+
+      if (wardCheckErr) {
+        return { data: null, error: wardCheckErr.message };
+      }
+      if (!wardRow || wardRow.is_active === false) {
+        return { data: null, error: 'Selected ward does not exist or is inactive.' };
+      }
+      if (wardRow.zone_id !== input.zoneId) {
+        return {
+          data: null,
+          error: 'Invalid officer mapping: selected ward does not belong to the chosen zone.',
+        };
+      }
+    }
+
     const { error: userError } = await supabase
       .from('users')
       .update({ role: input.role })

@@ -438,6 +438,8 @@ export function SubmitComplaintPage() {
     setStep(4);
     setIsSubmitting(true);
     setSubmissionError(null);
+    setCreatedComplaint(null);
+    setPipelineResult(null);
     setPipelineWarning(null);
     setUploadedCount(0);
 
@@ -486,7 +488,7 @@ export function SubmitComplaintPage() {
       let successUploads = 0;
       for (const img of images) {
         const uploadRes = await complaintService.uploadComplaintImage(
-          profile.id,
+          savedComplaint.citizen_id || profile.id,
           savedComplaint.id,
           img.file,
         );
@@ -536,6 +538,14 @@ export function SubmitComplaintPage() {
       }
 
       toast.success(`Complaint ${savedComplaint.complaint_number} submitted successfully!`);
+    } catch (err) {
+      const errMsg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Unexpected error while saving complaint.';
+      setCreatedComplaint(null);
+      setSubmissionError(errMsg);
+      toast.error(errMsg);
     } finally {
       isSubmittingRef.current = false;
       setIsSubmitting(false);
@@ -1458,14 +1468,16 @@ export function SubmitComplaintPage() {
             <CardTitle>
               {isSubmitting
                 ? 'Submitting & Running Automated Triage...'
-                : submissionError
+                : submissionError || !createdComplaint
                   ? 'Submission Failed'
                   : 'Complaint Submitted Successfully'}
             </CardTitle>
             <CardDescription>
               {isSubmitting
                 ? 'Saving complaint record, uploading media, and triggering AI analysis & routing.'
-                : 'Your grievance has been recorded in SmartCivic AI.'}
+                : submissionError || !createdComplaint
+                  ? 'Your complaint could not be saved. Review the database error below and try again.'
+                  : 'Your grievance has been recorded in SmartCivic AI.'}
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-5">

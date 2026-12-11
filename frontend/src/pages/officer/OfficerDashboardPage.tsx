@@ -15,6 +15,7 @@ import { ErrorState } from '@/components/common/ErrorState';
 import { LoadingState } from '@/components/common/LoadingState';
 import { PageHeader } from '@/components/common/PageHeader';
 import { ComplaintSeverityBadge, ComplaintStatusBadge } from '@/components/common/StatusBadge';
+import { OfficerAccountNotice, OfficerScopeBanner } from '@/components/officer/OfficerAccountNotice';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -27,17 +28,17 @@ import type { OfficerAvailability } from '@/types';
 
 const CLOSED_STATUSES = new Set(['resolved', 'closed', 'rejected']);
 const NEW_STATUSES = new Set(['submitted', 'triaged', 'assigned']);
+const PENDING_STATUSES = new Set(['on_hold', 'awaiting_verification', 'reopened']);
 const IN_PROGRESS_STATUSES = new Set([
   'accepted',
   'in_progress',
-  'awaiting_verification',
-  'reopened',
   'escalated',
 ]);
 
 export function OfficerDashboardPage() {
   const { profile, refreshProfile } = useAuth();
   const officerRecordId = profile?.officer?.id;
+  const hasValidOfficerScope = Boolean(profile?.officer && profile.officer.is_active);
 
   const [availability, setAvailability] = useState<OfficerAvailability>(
     profile?.officer?.availability_status ?? 'available',
@@ -52,7 +53,9 @@ export function OfficerDashboardPage() {
         : complaintService.listScopedComplaints(50),
     [officerRecordId],
   );
-  const { data, error, isLoading, refetch } = useAsyncQuery(query);
+  const { data, error, isLoading, refetch } = useAsyncQuery(query, {
+    enabled: hasValidOfficerScope,
+  });
   const complaints = useMemo(() => data ?? [], [data]);
 
   const handleRefresh = () => {
@@ -64,6 +67,7 @@ export function OfficerDashboardPage() {
     const todayKey = new Date(nowMs).toISOString().slice(0, 10);
 
     let newCount = 0;
+    let pendingCount = 0;
     let highPriorityCount = 0;
     let overdueCount = 0;
     let dueTodayCount = 0;
@@ -77,7 +81,8 @@ export function OfficerDashboardPage() {
     for (const c of complaints) {
       const isClosed = CLOSED_STATUSES.has(c.status);
       if (NEW_STATUSES.has(c.status)) newCount += 1;
-      if (IN_PROGRESS_STATUSES.has(c.status)) inProgressCount += 1;
+      if (PENDING_STATUSES.has(c.status)) pendingCount += 1;
+      if (IN_PROGRESS_STATUSES.has(c.status) || PENDING_STATUSES.has(c.status)) inProgressCount += 1;
       if (c.status === 'resolved' || c.status === 'closed') resolvedCount += 1;
 
       if (!isClosed) {
@@ -103,6 +108,7 @@ export function OfficerDashboardPage() {
     return {
       totalAssigned: complaints.length,
       newCount,
+      pendingCount,
       highPriorityCount,
       overdueCount,
       dueTodayCount,
@@ -136,8 +142,8 @@ export function OfficerDashboardPage() {
         description="Manage assigned civic tickets, SLA deadlines, field inspections, and resolution proof."
         badge={<Badge variant="navy">Field Officer</Badge>}
         actions={
-          <>
-            {profile?.officer ? (
+          hasValidOfficerScope ? (
+            <>
               <select
                 aria-label="Officer availability status"
                 value={availability}
@@ -150,17 +156,23 @@ export function OfficerDashboardPage() {
                 <option value="on_leave">On Leave</option>
                 <option value="offline">Offline</option>
               </select>
-            ) : null}
-            <Button variant="outline" size="sm" onClick={handleRefresh}>
-              <RefreshCw className="h-3.5 w-3.5" />
-              Refresh
-            </Button>
-          </>
+              <Button variant="outline" size="sm" onClick={handleRefresh}>
+                <RefreshCw className="h-3.5 w-3.5" />
+                Refresh
+              </Button>
+            </>
+          ) : null
         }
       />
 
-      {/* 7 Operational Metric Cards */}
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      {!hasValidOfficerScope ? (
+        <OfficerAccountNotice profile={profile} />
+      ) : (
+        <>
+          {profile ? <OfficerScopeBanner profile={profile} /> : null}
+
+          {/* Operational Metric Cards */}
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <Card>
           <CardHeader className="pb-2">
             <CardDescription>Assigned Complaints</CardDescription>
@@ -172,6 +184,14 @@ export function OfficerDashboardPage() {
             <CardDescription>New (Awaiting Acceptance)</CardDescription>
             <CardTitle className="text-2xl text-navy-800">
               {isLoading ? '—' : metrics.newCount}
+            </CardTitle>
+          </CardHeader>
+        </Card>
+        <Card>
+          <CardHeader className="pb-2">
+            <CardDescription>Pending (On Hold / Verification)</CardDescription>
+            <CardTitle className="text-2xl text-amber-700">
+              {isLoading ? '—' : metrics.pendingCount}
             </CardTitle>
           </CardHeader>
         </Card>
@@ -315,6 +335,8 @@ export function OfficerDashboardPage() {
           )}
         </CardContent>
       </Card>
+        </>
+      )}
     </div>
   );
 }

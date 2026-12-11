@@ -144,6 +144,57 @@ async def process_submitted_complaint(
             detail="You are not authorized to process this complaint.",
         )
 
+    # Idempotency guard: prevent duplicate assignment/routing/notification writes on retries
+    if complaint.get("status") not in (None, "", "submitted") and (
+        complaint.get("assigned_department_id") is not None
+        or complaint.get("routing_status") is not None
+    ):
+        existing_ward_code: Optional[str] = None
+        existing_zone_code: Optional[str] = None
+        if complaint.get("ward_id"):
+            w_rows = await client.select(
+                "wards",
+                select_cols="ward_number,zones(zone_code)",
+                filters={"id": f"eq.{complaint['ward_id']}"},
+                limit=1,
+            )
+            if w_rows:
+                existing_ward_code = w_rows[0].get("ward_number")
+                existing_zone_code = (w_rows[0].get("zones") or {}).get("zone_code")
+
+        existing_dept_code: Optional[str] = None
+        existing_dept_name: Optional[str] = None
+        if complaint.get("assigned_department_id"):
+            d_rows = await client.select(
+                "departments",
+                select_cols="department_code,department_name",
+                filters={"id": f"eq.{complaint['assigned_department_id']}"},
+                limit=1,
+            )
+            if d_rows:
+                existing_dept_code = d_rows[0].get("department_code")
+                existing_dept_name = d_rows[0].get("department_name")
+
+        return ComplaintProcessResponse(
+            complaint_id=complaint_id,
+            complaint_number=str(complaint.get("complaint_number") or ""),
+            status=str(complaint.get("status") or "triaged"),
+            category=str(complaint.get("category") or "Other civic issues"),
+            severity=str(complaint.get("severity") or "Medium"),
+            ai_confidence=complaint.get("ai_confidence"),
+            needs_human_review=bool(complaint.get("needs_human_review")),
+            ward_code=existing_ward_code,
+            zone_code=existing_zone_code,
+            assigned_department_code=existing_dept_code,
+            assigned_department_name=existing_dept_name,
+            assigned_officer_id=complaint.get("assigned_officer_id"),
+            routing_status=complaint.get("routing_status"),
+            routing_explanation=complaint.get("routing_explanation"),
+            escalated=bool(complaint.get("is_priority")),
+            due_at=complaint.get("due_at"),
+            message="Complaint was already triaged and routed; duplicate assignment skipped.",
+        )
+
     title_text = str(complaint.get("title") or "").strip()
     desc_text = str(complaint.get("description") or "").strip()
     has_text = len(title_text) >= 3 and len(desc_text) >= 5
@@ -429,7 +480,10 @@ async def process_submitted_complaint(
         "assigned_at": now_iso if routing_result.officer_id else None,
         "escalation_monitoring_started_at": now_iso if resolved_severity == "High" else None,
     }
-    await client.update_rows("complaints", update_payload, filters={"id": f"eq.{complaint_id}"})
+    update_filters = {"id": f"eq.{complaint_id}"}
+    if complaint.get("status") == "submitted":
+        update_filters["status"] = "eq.submitted"
+    await client.update_rows("complaints", update_payload, filters=update_filters)
 
     # Audit log of AI model version and outputs (non-blocking)
     try:

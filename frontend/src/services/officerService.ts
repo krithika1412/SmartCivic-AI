@@ -233,14 +233,22 @@ export const officerService = {
         ? `Officer Accepted: ${params.complaint.complaint_number}`
         : params.nextStatus === 'in_progress'
           ? `Work Started: ${params.complaint.complaint_number}`
-          : params.nextStatus === 'resolved'
-            ? `Your Complaint Has Been Resolved! (${params.complaint.complaint_number})`
-            : `Complaint ${params.complaint.complaint_number} ${params.nextStatus.replace('_', ' ')}`;
+          : params.nextStatus === 'on_hold'
+            ? `Complaint ${params.complaint.complaint_number} Put On Hold`
+            : params.nextStatus === 'rejected'
+              ? `Complaint ${params.complaint.complaint_number} Rejected`
+              : params.nextStatus === 'resolved'
+                ? `Your Complaint Has Been Resolved! (${params.complaint.complaint_number})`
+                : `Complaint ${params.complaint.complaint_number} ${params.nextStatus.replace('_', ' ')}`;
 
     const statusMessage =
       params.nextStatus === 'resolved'
         ? `Your complaint ${params.complaint.complaint_number} (${params.complaint.category}) has been marked as resolved by ${departmentLabel} on ${resolvedDateStr}. Remarks: ${historyRemark}. Please review the resolution details and provide your feedback.`
-        : historyRemark;
+        : params.nextStatus === 'on_hold'
+          ? `Complaint ${params.complaint.complaint_number} was placed on hold. Reason: ${historyRemark}`
+          : params.nextStatus === 'rejected'
+            ? `Complaint ${params.complaint.complaint_number} was closed as rejected. Reason: ${historyRemark}`
+            : historyRemark;
 
     let shouldInsertResolutionNotif = true;
     if (params.nextStatus === 'resolved') {

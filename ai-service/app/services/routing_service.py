@@ -151,11 +151,13 @@ class ComplaintRoutingService:
             )
 
         # 2. Notify Department Head(s) for target / main department
+        dept_head_notified = False
         for off in all_officers:
             if not off.get("is_active"):
                 continue
             uid = off["user_id"]
             if role_by_user.get(uid) == "department_head" and off.get("department_id") in family_dept_ids:
+                dept_head_notified = True
                 if uid not in notified_users:
                     notified_users.add(uid)
                     await client.insert_row(
@@ -229,8 +231,10 @@ class ComplaintRoutingService:
                     },
                 )
 
-        # 4. If routed to central review queue, inform active administrators
-        if plan.routing_status == "central_review_queue":
+        # 4. If routed to central review queue (or unassigned dept queue with no active head), inform administrators
+        if plan.routing_status == "central_review_queue" or (
+            plan.routing_status == "department_assigned" and not dept_head_notified
+        ):
             for uid, urole in role_by_user.items():
                 if urole == "admin" and uid not in notified_users:
                     notified_users.add(uid)
@@ -239,7 +243,11 @@ class ComplaintRoutingService:
                         {
                             "user_id": uid,
                             "complaint_id": complaint_id,
-                            "title": f"Central Routing Review Needed: {complaint_number}",
+                            "title": (
+                                f"Central Routing Review Needed: {complaint_number}"
+                                if plan.routing_status == "central_review_queue"
+                                else f"Unassigned Department Ticket: {complaint_number}"
+                            ),
                             "message": plan.explanation,
                             "notification_type": "alert",
                             "is_read": False,
@@ -448,7 +456,7 @@ class ComplaintRoutingService:
         def sort_key(off: Dict[str, Any]) -> Tuple[int, str]:
             return (workload_by_officer.get(off["id"], 0), str(off["id"]))
 
-        # 4. Local ward officer selection (never inactive, only 'available', lowest workload)
+        # 4. Local ward officer selection (never inactive, only 'available', matching dept + ward + zone scope, lowest workload)
         local_candidates = [
             o
             for o in officers
@@ -457,6 +465,7 @@ class ComplaintRoutingService:
             and o.get("department_id") in dept_family_ids
             and ward_id is not None
             and o.get("ward_id") == ward_id
+            and (zone_id is None or o.get("zone_id") is None or o.get("zone_id") == zone_id)
             and user_by_id.get(o["user_id"], {}).get("role") == "officer"
         ]
 

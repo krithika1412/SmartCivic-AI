@@ -206,6 +206,51 @@ class RoutingEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("u-admin", notified_ids)
         self.assertNotIn("u-off-a", notified_ids)
 
+    async def test_no_suitable_officer_keeps_unassigned_department_queue_and_enforces_scope(self) -> None:
+        client = make_mock_client(
+            {
+                "sla_rules": [{"category": "Roads & Traffic", "severity": "Medium", "resolution_hours": 72}],
+                "departments": BASE_DEPARTMENTS,
+                "complaint_categories": [
+                    {"category_name": "Roads & Traffic", "default_department_id": "dept-roads", "active": True}
+                ],
+                "department_ward_mapping": [
+                    {"department_id": "dept-roads", "ward_id": "ward-1", "zone_id": "zone-1", "routing_priority": 1}
+                ],
+                "officers": [
+                    # Officer belongs to DIFFERENT department and DIFFERENT zone -> must NOT be assigned
+                    {"id": "off-other-dept", "user_id": "u-off-a", "department_id": "dept-other", "ward_id": "ward-1", "zone_id": "zone-2", "designation": "Other Insp", "availability_status": "available", "escalation_supervisor_id": None, "is_active": True},
+                    # Officer in dept-roads is in wrong zone-2 -> must NOT be assigned to zone-1
+                    {"id": "off-other-zone", "user_id": "u-off-zone", "department_id": "dept-roads", "ward_id": "ward-9", "zone_id": "zone-2", "designation": "Other Zone Insp", "availability_status": "available", "escalation_supervisor_id": None, "is_active": True},
+                ],
+                "users": BASE_USERS,
+                "complaints": [],
+                "routing_fallback_rules": [],
+            }
+        )
+
+        service = ComplaintRoutingService()
+        result = await service.route_and_notify(
+            client=client,
+            complaint_id="cmp-103",
+            complaint_number="SC-2026-01004",
+            category="Roads and potholes",
+            subcategory="Deep pothole",
+            severity="Medium",
+            ward_id="ward-1",
+            ward_code="W-01",
+            zone_id="zone-1",
+        )
+
+        self.assertEqual(result.routing_status, "department_assigned")
+        self.assertEqual(result.department_id, "dept-roads")
+        self.assertIsNone(result.officer_id)
+        notified_ids = {vals["user_id"] for t, vals in client._inserted if t == "notifications"}
+        # Without department head mapped for dept-roads, admin fallback alert must be created
+        self.assertIn("u-admin", notified_ids)
+        self.assertNotIn("u-off-a", notified_ids)
+        self.assertNotIn("u-off-zone", notified_ids)
+
 
 if __name__ == "__main__":
     unittest.main()

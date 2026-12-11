@@ -146,6 +146,53 @@ class ComplaintPipelineTests(unittest.TestCase):
             self.assertEqual(resp.json()["complaint_number"], "SC-2026-00001")
             instance.update_rows.assert_awaited_once()
 
+    def test_process_complaint_is_idempotent_when_already_assigned(self) -> None:
+        with (
+            patch("app.api.routes.complaints.SupabaseBackendClient") as client_cls,
+            patch("app.api.routes.complaints.ComplaintRoutingService") as route_svc_cls,
+        ):
+            instance = client_cls.return_value
+            instance.is_configured = True
+            instance.get_user_from_token = AsyncMock(return_value={"id": "citizen-1"})
+            instance.select = AsyncMock(
+                side_effect=[
+                    [
+                        {
+                            "id": "cmp-already-1",
+                            "complaint_number": "SC-2026-07777",
+                            "citizen_id": "citizen-1",
+                            "status": "assigned",
+                            "category": "Water supply",
+                            "severity": "High",
+                            "ai_confidence": 0.92,
+                            "ward_id": "ward-1",
+                            "zone_id": "zone-1",
+                            "assigned_department_id": "dept-water",
+                            "assigned_officer_id": "off-water-1",
+                            "routing_status": "assigned",
+                            "routing_explanation": "Already routed to officer.",
+                            "is_priority": True,
+                            "due_at": "2026-12-12T10:00:00Z",
+                        }
+                    ],
+                    [{"ward_number": "W-01", "zones": {"zone_code": "ZN-1"}}],
+                    [{"department_code": "DEPT-WATER", "department_name": "Water Supply"}],
+                ]
+            )
+            instance.update_rows = AsyncMock(return_value=[])
+            instance.insert_row = AsyncMock(return_value=[])
+
+            resp = self.client.post(
+                "/api/v1/complaints/cmp-already-1/process",
+                headers={"Authorization": "Bearer valid-jwt"},
+            )
+            self.assertEqual(resp.status_code, 200)
+            body = resp.json()
+            self.assertEqual(body["assigned_officer_id"], "off-water-1")
+            self.assertIn("duplicate assignment skipped", body["message"].lower())
+            route_svc_cls.return_value.route_and_notify.assert_not_called()
+            instance.update_rows.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

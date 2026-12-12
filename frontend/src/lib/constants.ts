@@ -119,6 +119,12 @@ export const SIDEBAR_NAV_ITEMS: NavItemConfig[] = [
     roles: ['supervisor'],
   },
   {
+    label: 'Verification Queue',
+    to: '/supervisor/verifications',
+    iconName: 'ClipboardList',
+    roles: ['supervisor'],
+  },
+  {
     label: 'Escalations Queue',
     to: '/supervisor/escalations',
     iconName: 'AlertTriangle',

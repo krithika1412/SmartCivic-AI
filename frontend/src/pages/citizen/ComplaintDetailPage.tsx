@@ -130,13 +130,20 @@ function buildComplaintProgressStages(
     },
     {
       key: 'resolved',
-      label: 'Resolved',
+      label:
+        complaint.status === 'awaiting_verification' ||
+        complaint.supervisor_verification_status === 'pending'
+          ? 'Pending Supervisor Verification'
+          : 'Resolved',
       completed:
-        ['awaiting_verification', 'resolved', 'closed'].includes(complaint.status) ||
-        Boolean(complaint.resolved_at) ||
-        Boolean(findHistoryTimestamp(['resolved', 'awaiting_verification'])),
+        (['resolved', 'closed'].includes(complaint.status) &&
+          complaint.supervisor_verification_status !== 'pending') ||
+        complaint.supervisor_verification_status === 'approved' ||
+        Boolean(complaint.resolved_at),
       timestamp:
-        complaint.resolved_at ?? findHistoryTimestamp(['resolved', 'awaiting_verification']),
+        complaint.supervisor_verified_at ??
+        complaint.resolved_at ??
+        findHistoryTimestamp(['resolved', 'awaiting_verification']),
     },
     {
       key: 'closed',
@@ -346,8 +353,12 @@ export function ComplaintDetailPage() {
   const currentCycle = complaint.resolution_cycle ?? 1;
   const currentCycleFeedback =
     feedback.find((f) => (f.resolution_cycle ?? 1) === currentCycle) ?? null;
+  const isPendingSupervisorVerification =
+    complaint.status === 'awaiting_verification' ||
+    complaint.supervisor_verification_status === 'pending';
   const canVerifyResolution =
-    ['resolved', 'closed', 'awaiting_verification'].includes(complaint.status) &&
+    ['resolved', 'closed'].includes(complaint.status) &&
+    !isPendingSupervisorVerification &&
     !currentCycleFeedback &&
     profile?.id === complaint.citizen_id;
 
@@ -628,6 +639,43 @@ export function ComplaintDetailPage() {
             </div>
           </div>
 
+          {isPendingSupervisorVerification ||
+          complaint.supervisor_verification_status === 'approved' ||
+          complaint.supervisor_verification_status === 'rejected' ||
+          Boolean(complaint.supervisor_verification_remarks) ||
+          Boolean(complaint.supervisor_verified_at) ? (
+            <div
+              data-testid="citizen-supervisor-verification"
+              className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-2"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-semibold uppercase text-slate-500">
+                  Supervisor Verification
+                </p>
+                {complaint.supervisor_verification_status === 'approved' ? (
+                  <Badge variant="success">Supervisor Verified</Badge>
+                ) : complaint.supervisor_verification_status === 'rejected' ? (
+                  <Badge variant="danger">Verification Rejected</Badge>
+                ) : (
+                  <Badge variant="warning">Pending Supervisor Verification</Badge>
+                )}
+              </div>
+              {complaint.supervisor_verification_remarks ? (
+                <p className="text-sm text-slate-800">{complaint.supervisor_verification_remarks}</p>
+              ) : isPendingSupervisorVerification ? (
+                <p className="text-xs text-slate-600">
+                  The officer submitted completed repair work and proof photos for Zone Supervisor
+                  inspection before final citizen confirmation.
+                </p>
+              ) : null}
+              {complaint.supervisor_verified_at ? (
+                <p className="text-xs text-slate-500">
+                  Reviewed at {formatDateTime(complaint.supervisor_verified_at)}
+                </p>
+              ) : null}
+            </div>
+          ) : null}
+
           {citizenDisputePhotos.length > 0 ? (
             <div>
               <p className="mb-2 text-xs font-semibold uppercase text-amber-700">
@@ -677,12 +725,16 @@ export function ComplaintDetailPage() {
               title={
                 complaint.status === 'reopened'
                   ? 'Complaint Reopened for Rework'
-                  : 'Verification & Feedback Unlocks After Resolution'
+                  : isPendingSupervisorVerification
+                    ? 'Pending Supervisor Verification'
+                    : 'Verification & Feedback Unlocks After Resolution'
               }
               description={
                 complaint.status === 'reopened'
-                  ? 'Your dispute reopened this ticket and notified the department. Once officers mark it resolved again, a new verification cycle unlocks.'
-                  : `Current status is "${complaint.status.replace('_', ' ')}". Once resolved, you can verify whether the issue is fixed and submit a 1–5 rating.`
+                  ? 'Your dispute or supervisor review reopened this ticket and notified the department. Once officers resubmit and the Zone Supervisor approves, a new verification cycle unlocks.'
+                  : isPendingSupervisorVerification
+                    ? 'Officer repair work is submitted and currently undergoing Zone Supervisor quality verification. Once approved, you can inspect the proof photos and submit your rating.'
+                    : `Current status is "${complaint.status.replace('_', ' ')}". Once verified and resolved, you can confirm whether the issue is fixed and submit a 1–5 rating.`
               }
             />
           ) : (

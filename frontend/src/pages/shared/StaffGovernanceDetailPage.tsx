@@ -17,6 +17,7 @@ import { EmptyState } from '@/components/common/EmptyState';
 import { ErrorState } from '@/components/common/ErrorState';
 import { LoadingState } from '@/components/common/LoadingState';
 import { PageHeader } from '@/components/common/PageHeader';
+import { RoutingAuditCard } from '@/components/common/RoutingAuditCard';
 import { ComplaintSeverityBadge, ComplaintStatusBadge } from '@/components/common/StatusBadge';
 import { CivicLocationMap } from '@/components/maps/CivicLocationMap';
 import { Badge } from '@/components/ui/badge';
@@ -127,13 +128,14 @@ export function StaffGovernanceDetailPage() {
     );
   }
 
-  const {
+    const {
     complaint,
     department,
     ward,
     zone,
     assignedOfficerLabel,
     history,
+    routingAudit,
     citizenPhotos,
     inspectionPhotos,
     resolutionPhotos,
@@ -146,6 +148,20 @@ export function StaffGovernanceDetailPage() {
   const canReviewCompletedWork = ['resolved', 'awaiting_verification', 'closed'].includes(
     complaint.status,
   );
+  const isSupervisorActor = role === 'supervisor' || role === 'admin';
+  const isPendingVerification =
+    complaint.status === 'awaiting_verification' ||
+    complaint.supervisor_verification_status === 'pending';
+  const showSupervisorVerificationControls =
+    isSupervisorActor &&
+    (isPendingVerification ||
+      (['in_progress', 'escalated', 'resolved'].includes(complaint.status) &&
+        complaint.supervisor_verification_status !== 'approved'));
+  const showPostVerificationCloseReopenControls =
+    !showSupervisorVerificationControls &&
+    (role === 'department_head' ||
+      canReviewCompletedWork ||
+      complaint.supervisor_verification_status === 'approved');
   const isOverdue =
     !['resolved', 'closed', 'rejected'].includes(complaint.status) &&
     Boolean(complaint.due_at && new Date(complaint.due_at).getTime() < nowMs);
@@ -226,6 +242,38 @@ export function StaffGovernanceDetailPage() {
       decision === 'closed'
         ? 'Completed work verified and complaint closed.'
         : 'Complaint reopened and officer notified.',
+    );
+    handleRefresh();
+  };
+
+  const handleSupervisorVerification = async (decision: 'approved' | 'rejected') => {
+    if (!actorUserId) return;
+    if (decision === 'rejected' && workReviewNotes.trim().length < 5) {
+      toast.error('Enter mandatory rejection remarks (minimum 5 characters) before returning the ticket.');
+      return;
+    }
+
+    setIsReviewingWork(true);
+    const res = await governanceService.verifyResolutionBySupervisor({
+      complaint,
+      decision,
+      remarks: workReviewNotes,
+      actorUserId,
+      assignedOfficerUserId: assignedOfficerRecord?.user_id ?? null,
+      accessToken,
+    });
+    setIsReviewingWork(false);
+
+    if (res.error) {
+      toast.error(res.error);
+      return;
+    }
+
+    setWorkReviewNotes('');
+    toast.success(
+      decision === 'approved'
+        ? 'Resolution verified by supervisor and citizen notified.'
+        : 'Resolution rejected; complaint reopened and officer notified.',
     );
     handleRefresh();
   };
@@ -446,6 +494,16 @@ export function StaffGovernanceDetailPage() {
         </Card>
       </div>
 
+      {/* Automated Routing Audit Trail */}
+      <RoutingAuditCard
+        complaint={complaint}
+        ward={ward}
+        zone={zone}
+        department={department}
+        assignedOfficerLabel={assignedOfficerLabel}
+        routingAudit={routingAudit}
+      />
+
       {/* Governance Action Cards */}
       <div className="grid gap-6 lg:grid-cols-3">
         {/* Assign / Reassign Officer */}
@@ -523,30 +581,74 @@ export function StaffGovernanceDetailPage() {
                 className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
               />
             </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {complaint.supervisor_verification_status === 'approved' ? (
+                <Badge variant="success">Supervisor Verified</Badge>
+              ) : complaint.supervisor_verification_status === 'rejected' ? (
+                <Badge variant="danger">Verification Rejected</Badge>
+              ) : complaint.status === 'awaiting_verification' ||
+                complaint.supervisor_verification_status === 'pending' ? (
+                <Badge variant="warning">Pending Supervisor Verification</Badge>
+              ) : null}
+            </div>
             <div className="flex flex-wrap gap-2">
-              <Button
-                type="button"
-                variant="accent"
-                size="sm"
-                disabled={
-                  isReviewingWork ||
-                  !['resolved', 'awaiting_verification'].includes(complaint.status)
-                }
-                onClick={() => void handleWorkReview('closed')}
-              >
-                <CheckCircle2 className="h-3.5 w-3.5" />
-                Approve &amp; Close
-              </Button>
-              <Button
-                type="button"
-                variant="destructive"
-                size="sm"
-                disabled={isReviewingWork || !canReviewCompletedWork}
-                onClick={() => void handleWorkReview('reopened')}
-              >
-                <RotateCcw className="h-3.5 w-3.5" />
-                Reopen Complaint
-              </Button>
+              {showSupervisorVerificationControls ? (
+                <>
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="sm"
+                    disabled={
+                      isReviewingWork ||
+                      !['awaiting_verification', 'resolved', 'in_progress', 'escalated'].includes(
+                        complaint.status,
+                      ) ||
+                      complaint.supervisor_verification_status === 'approved'
+                    }
+                    onClick={() => void handleSupervisorVerification('approved')}
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    Approve Resolution
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="destructive"
+                    size="sm"
+                    disabled={isReviewingWork || !canReviewCompletedWork}
+                    onClick={() => void handleSupervisorVerification('rejected')}
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    Reject &amp; Reopen
+                  </Button>
+                </>
+              ) : null}
+              {showPostVerificationCloseReopenControls ? (
+                <>
+                  <Button
+                    type="button"
+                    variant="accent"
+                    size="sm"
+                    disabled={
+                      isReviewingWork ||
+                      !['resolved', 'awaiting_verification'].includes(complaint.status)
+                    }
+                    onClick={() => void handleWorkReview('closed')}
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    Approve &amp; Close
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="destructive"
+                    size="sm"
+                    disabled={isReviewingWork || !canReviewCompletedWork}
+                    onClick={() => void handleWorkReview('reopened')}
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    Reopen Complaint
+                  </Button>
+                </>
+              ) : null}
             </div>
           </CardContent>
         </Card>

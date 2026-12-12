@@ -23,6 +23,7 @@ import { EmptyState } from '@/components/common/EmptyState';
 import { ErrorState } from '@/components/common/ErrorState';
 import { LoadingState } from '@/components/common/LoadingState';
 import { PageHeader } from '@/components/common/PageHeader';
+import { RoutingAuditCard } from '@/components/common/RoutingAuditCard';
 import { ComplaintSeverityBadge, ComplaintStatusBadge } from '@/components/common/StatusBadge';
 import { CivicLocationMap } from '@/components/maps/CivicLocationMap';
 import { OfficerAccountNotice } from '@/components/officer/OfficerAccountNotice';
@@ -113,7 +114,7 @@ export function OfficerComplaintDetailPage() {
   };
 
   const allowedForComplaint = workspace?.complaint
-    ? getAllowedNextStatuses(workspace.complaint.status)
+    ? getAllowedNextStatuses(workspace.complaint.status, 'officer')
     : [];
   const effectiveNextStatus: ComplaintStatus | '' =
     selectedNextStatus && allowedForComplaint.includes(selectedNextStatus)
@@ -229,9 +230,9 @@ export function OfficerComplaintDetailPage() {
     event.target.value = '';
   };
 
-  const handleMarkResolved = async (event: FormEvent) => {
+  const handleSubmitForVerification = async (event: FormEvent) => {
     event.preventDefault();
-    await runQuickTransition('resolved', effectiveCompletionSummary);
+    await runQuickTransition('awaiting_verification', effectiveCompletionSummary);
   };
 
   const handleRequestReassignment = async (event: FormEvent) => {
@@ -362,12 +363,13 @@ export function OfficerComplaintDetailPage() {
     zone,
     assignedOfficerLabel,
     history,
+    routingAudit,
     citizenPhotos,
     inspectionPhotos,
     resolutionPhotos,
   } = workspace;
 
-  const allowedNextStatuses = getAllowedNextStatuses(complaint.status);
+  const allowedNextStatuses = getAllowedNextStatuses(complaint.status, 'officer');
   const canAccept = ['submitted', 'triaged', 'assigned', 'reopened'].includes(complaint.status);
   const canStartWork = ['accepted', 'assigned', 'on_hold', 'reopened'].includes(complaint.status);
   const requireProof = department?.require_resolution_proof ?? true;
@@ -574,6 +576,16 @@ export function OfficerComplaintDetailPage() {
         </Card>
       </div>
 
+      {/* Automated Routing Audit Trail */}
+      <RoutingAuditCard
+        complaint={complaint}
+        ward={ward}
+        zone={zone}
+        department={department}
+        assignedOfficerLabel={assignedOfficerLabel}
+        routingAudit={routingAudit}
+      />
+
       {/* Officer Inspection & Resolution Photos + Mark Resolved */}
       <div className="grid gap-6 lg:grid-cols-2">
         <Card>
@@ -657,7 +669,10 @@ export function OfficerComplaintDetailPage() {
               </div>
             </div>
 
-            <form onSubmit={handleMarkResolved} className="space-y-3 border-t border-slate-100 pt-4">
+            <form
+              onSubmit={handleSubmitForVerification}
+              className="space-y-3 border-t border-slate-100 pt-4"
+            >
               <div className="space-y-1.5">
                 <Label htmlFor="completion-summary">Work Completion Description</Label>
                 <textarea
@@ -670,14 +685,22 @@ export function OfficerComplaintDetailPage() {
                   required
                 />
               </div>
-              <Button
-                type="submit"
-                variant="accent"
-                disabled={isTransitioning || !allowedNextStatuses.includes('resolved')}
-              >
-                <CheckCircle2 className="h-4 w-4" />
-                Mark Complaint Resolved
-              </Button>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  type="submit"
+                  variant="primary"
+                  disabled={
+                    isTransitioning || !allowedNextStatuses.includes('awaiting_verification')
+                  }
+                >
+                  <CheckCircle2 className="h-4 w-4" />
+                  Submit for Supervisor Verification
+                </Button>
+              </div>
+              <p className="text-xs text-slate-500">
+                Completed field work moves to Pending Supervisor Verification until approved by the
+                Zone Supervisor.
+              </p>
             </form>
           </CardContent>
         </Card>

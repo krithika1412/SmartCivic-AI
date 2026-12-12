@@ -112,6 +112,18 @@ export function SupervisorDashboardPage() {
     [complaints, nowMs],
   );
 
+  const pendingVerificationTickets = useMemo(
+    () =>
+      complaints
+        .filter(
+          (c) =>
+            c.status === 'awaiting_verification' ||
+            c.supervisor_verification_status === 'pending',
+        )
+        .slice(0, 6),
+    [complaints],
+  );
+
   const pendingEscalationApprovals = useMemo(
     () => escalations.filter((e) => (e.status ?? 'pending') === 'pending').length,
     [escalations],
@@ -155,6 +167,12 @@ export function SupervisorDashboardPage() {
               <RefreshCw className="h-3.5 w-3.5" />
               Refresh
             </Button>
+            <Link to="/supervisor/verifications">
+              <Button variant="primary" size="sm">
+                <ShieldCheck className="h-4 w-4" />
+                Pending Verifications ({pendingVerificationTickets.length})
+              </Button>
+            </Link>
             <Link to="/supervisor/escalations">
               <Button variant="accent" size="sm">
                 <AlertTriangle className="h-4 w-4" />
@@ -480,6 +498,56 @@ export function SupervisorDashboardPage() {
               </CardContent>
             </Card>
           </div>
+
+          {/* Pending Supervisor Resolution Verifications */}
+          <Card className="border-teal-200">
+            <CardHeader className="flex flex-row items-center justify-between gap-2">
+              <div>
+                <CardTitle className="text-base">
+                  Pending Resolution Verifications ({pendingVerificationTickets.length})
+                </CardTitle>
+                <CardDescription>
+                  Officer-completed work awaiting supervisor inspection before citizen release.
+                </CardDescription>
+              </div>
+              <Link to="/supervisor/verifications">
+                <Button variant="outline" size="sm">
+                  Open Verification Queue
+                </Button>
+              </Link>
+            </CardHeader>
+            <CardContent className="space-y-2.5">
+              {pendingVerificationTickets.length === 0 ? (
+                <p className="text-xs text-slate-500">
+                  No officer completions are currently awaiting verification in your zone.
+                </p>
+              ) : (
+                pendingVerificationTickets.map((c) => (
+                  <div
+                    key={c.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded border border-teal-200 bg-teal-50/30 p-3 text-xs"
+                  >
+                    <div>
+                      <p className="font-medium text-navy-900">{c.title}</p>
+                      <p className="text-slate-500">
+                        {c.complaint_number} • {c.category} •{' '}
+                        {c.work_completion_summary || 'Resolution proof ready for review'}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <ComplaintStatusBadge status={c.status} />
+                      <Link to={`/supervisor/complaints/${c.id}`}>
+                        <Button variant="primary" size="sm">
+                          <Eye className="h-3.5 w-3.5" />
+                          Inspect &amp; Verify
+                        </Button>
+                      </Link>
+                    </div>
+                  </div>
+                ))
+              )}
+            </CardContent>
+          </Card>
         </>
       )}
     </div>

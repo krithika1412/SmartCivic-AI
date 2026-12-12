@@ -25,11 +25,16 @@ const SEVERITY_VARIANTS: Record<ComplaintSeverity, 'default' | 'warning' | 'dang
   High: 'danger',
 };
 
+const STATUS_LABELS: Partial<Record<ComplaintStatus, string>> = {
+  awaiting_verification: 'Pending Supervisor Verification',
+};
+
 export function ComplaintStatusBadge({ status }: { status: ComplaintStatus | string }) {
   const variant = STATUS_VARIANTS[status as ComplaintStatus] ?? 'default';
+  const label = STATUS_LABELS[status as ComplaintStatus] ?? status.replace('_', ' ');
   return (
     <Badge variant={variant} className="capitalize">
-      {status.replace('_', ' ')}
+      {label}
     </Badge>
   );
 }

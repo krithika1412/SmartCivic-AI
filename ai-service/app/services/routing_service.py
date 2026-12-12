@@ -178,19 +178,70 @@ class ComplaintRoutingService:
                         },
                     )
 
-        # 3. Identify supervisor(s) in matching zone for high-severity escalation or fallback alerts
+        # 3. Identify supervisor(s) strictly in matching zone/ward/department scope
+        #    Checks both active officers rows and supervisor_assignments (canonical activation rule)
         zone_supervisor_ids: List[str] = []
-        if assigned_officer_row and assigned_officer_row.get("escalation_supervisor_id"):
-            zone_supervisor_ids.append(str(assigned_officer_row["escalation_supervisor_id"]))
+        officer_by_user: Dict[str, List[Dict[str, Any]]] = {}
         for off in all_officers:
-            if not off.get("is_active"):
+            officer_by_user.setdefault(str(off["user_id"]), []).append(off)
+
+        sup_assignments: List[Dict[str, Any]] = []
+        try:
+            sup_assignments = await client.select(
+                "supervisor_assignments",
+                select_cols="user_id,zone_id,ward_id,department_id,is_active",
+            )
+        except Exception:
+            sup_assignments = []
+
+        assignments_by_user: Dict[str, List[Dict[str, Any]]] = {}
+        for sa in sup_assignments:
+            assignments_by_user.setdefault(str(sa["user_id"]), []).append(sa)
+
+        def _is_supervisor_active(uid: str) -> bool:
+            if role_by_user.get(uid) != "supervisor":
+                return False
+            user_officers = officer_by_user.get(uid, [])
+            if not user_officers or any(not o.get("is_active") for o in user_officers):
+                return False
+            user_sas = assignments_by_user.get(uid, [])
+            if user_sas:
+                return any(sa.get("is_active") is True for sa in user_sas)
+            return True
+
+        def _scope_matches(scope_zone: Optional[str], scope_ward: Optional[str], scope_dept: Optional[str]) -> bool:
+            if zone_id is None or scope_zone != zone_id:
+                return False
+            if scope_ward is not None and scope_ward != ward_id:
+                return False
+            if scope_dept is not None and scope_dept not in family_dept_ids:
+                return False
+            return True
+
+        if assigned_officer_row and assigned_officer_row.get("escalation_supervisor_id"):
+            esc_sup_uid = str(assigned_officer_row["escalation_supervisor_id"])
+            if _is_supervisor_active(esc_sup_uid):
+                zone_supervisor_ids.append(esc_sup_uid)
+
+        for uid in role_by_user:
+            if not _is_supervisor_active(uid):
                 continue
-            uid = str(off["user_id"])
-            if role_by_user.get(uid) == "supervisor" and (
-                zone_id is None or off.get("zone_id") == zone_id
-            ):
-                if uid not in zone_supervisor_ids:
-                    zone_supervisor_ids.append(uid)
+            user_sas = assignments_by_user.get(uid, [])
+            matched = False
+            if user_sas:
+                matched = any(
+                    sa.get("is_active") is True
+                    and _scope_matches(sa.get("zone_id"), sa.get("ward_id"), sa.get("department_id"))
+                    for sa in user_sas
+                )
+            else:
+                matched = any(
+                    o.get("is_active") is True
+                    and _scope_matches(o.get("zone_id"), o.get("ward_id"), o.get("department_id"))
+                    for o in officer_by_user.get(uid, [])
+                )
+            if matched and uid not in zone_supervisor_ids:
+                zone_supervisor_ids.append(uid)
 
         supervisor_user_id: Optional[str] = zone_supervisor_ids[0] if zone_supervisor_ids else None
 
@@ -233,6 +284,23 @@ class ComplaintRoutingService:
                             "title": f"Routing Review Alert: {complaint_number}",
                             "message": plan.explanation,
                             "notification_type": "alert",
+                            "target_role": "supervisor",
+                            "is_read": False,
+                        },
+                    )
+        elif supervisor_user_id:
+            # Keep the matching Zone Supervisor informed on new ward/zone routed complaints
+            for sup_uid in zone_supervisor_ids:
+                if sup_uid not in notified_users:
+                    notified_users.add(sup_uid)
+                    await client.insert_row(
+                        "notifications",
+                        {
+                            "user_id": sup_uid,
+                            "complaint_id": complaint_id,
+                            "title": f"Zone Routing Notice: {complaint_number}",
+                            "message": plan.explanation,
+                            "notification_type": "info",
                             "target_role": "supervisor",
                             "is_read": False,
                         },

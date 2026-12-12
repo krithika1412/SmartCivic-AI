@@ -43,6 +43,7 @@ import { StaffGovernanceDetailPage } from '@/pages/shared/StaffGovernanceDetailP
 import { SupervisorAnalyticsPage } from '@/pages/supervisor/SupervisorAnalyticsPage';
 import { SupervisorDashboardPage } from '@/pages/supervisor/SupervisorDashboardPage';
 import { SupervisorEscalationsPage } from '@/pages/supervisor/SupervisorEscalationsPage';
+import { SupervisorVerificationQueuePage } from '@/pages/supervisor/SupervisorVerificationQueuePage';
 
 function DashboardRedirect() {
   const { profile } = useAuth();
@@ -104,6 +105,7 @@ export function AppRoutes() {
           {/* Supervisor portal */}
           <Route element={<RoleGuard allowedRoles={['supervisor']} />}>
             <Route path="/supervisor" element={<SupervisorDashboardPage />} />
+            <Route path="/supervisor/verifications" element={<SupervisorVerificationQueuePage />} />
             <Route path="/supervisor/escalations" element={<SupervisorEscalationsPage />} />
             <Route path="/supervisor/complaints/:id" element={<StaffGovernanceDetailPage />} />
             <Route path="/supervisor/gis" element={<GisHotspotAnalyticsPage />} />

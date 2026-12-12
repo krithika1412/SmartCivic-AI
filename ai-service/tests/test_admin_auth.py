@@ -1,6 +1,7 @@
 import unittest
 from unittest.mock import AsyncMock, patch
 
+import httpx
 from fastapi.testclient import TestClient
 
 from app.main import app
@@ -266,6 +267,36 @@ class AdminStaffAuthTests(unittest.TestCase):
             )
             self.assertEqual(resp.status_code, 422)
             self.assertIn("zone_id", resp.json()["detail"].lower())
+
+    def test_duplicate_email_never_overwrites_existing_admin_or_staff_accounts(self) -> None:
+        with patch("app.api.routes.admin.SupabaseBackendClient") as client_cls:
+            instance = client_cls.return_value
+            instance.is_configured = True
+            instance.get_user_from_token = AsyncMock(return_value={"id": "admin-1"})
+            instance.select = AsyncMock(return_value=[{"id": "admin-1", "role": "admin"}])
+            req = httpx.Request("POST", "https://example.supabase.co/auth/v1/admin/users")
+            res = httpx.Response(422, request=req, text="User already registered")
+            instance.create_auth_user = AsyncMock(
+                side_effect=httpx.HTTPStatusError("duplicate", request=req, response=res)
+            )
+            instance.upsert_rows = AsyncMock()
+            instance.insert_row = AsyncMock()
+
+            resp = self.client.post(
+                "/api/v1/admin/staff",
+                headers={"Authorization": "Bearer valid-admin-jwt"},
+                json={
+                    "email": "existing.admin@smartcivic.gov",
+                    "password": "Password123!",
+                    "full_name": "Duplicate Attempt Supervisor",
+                    "role": "supervisor",
+                    "zone_id": "zone-central",
+                    "designation": "Zone Supervisor",
+                },
+            )
+            self.assertEqual(resp.status_code, 400)
+            instance.upsert_rows.assert_not_called()
+            instance.insert_row.assert_not_called()
 
 
 if __name__ == "__main__":

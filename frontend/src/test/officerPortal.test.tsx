@@ -1,9 +1,9 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Session, User } from '@supabase/supabase-js';
 import { AuthContext, type AuthContextValue } from '@/contexts/AuthContext';
-import { validateStatusTransition } from '@/lib/workflow';
+import { getAllowedNextStatuses, validateStatusTransition } from '@/lib/workflow';
 import { OfficerComplaintDetailPage } from '@/pages/officer/OfficerComplaintDetailPage';
 import { OfficerDashboardPage } from '@/pages/officer/OfficerDashboardPage';
 import { OfficerQueuePage } from '@/pages/officer/OfficerQueuePage';
@@ -181,7 +181,8 @@ describe('validateStatusTransition workflow rules', () => {
   it('enforces completion summary and proof photo policy when resolving', () => {
     const noSummary = validateStatusTransition({
       currentStatus: 'in_progress',
-      nextStatus: 'resolved',
+      nextStatus: 'awaiting_verification',
+      actorRole: 'officer',
       completionSummary: 'ok',
       requireResolutionProof: true,
       resolutionPhotoCount: 1,
@@ -190,7 +191,8 @@ describe('validateStatusTransition workflow rules', () => {
 
     const noPhoto = validateStatusTransition({
       currentStatus: 'in_progress',
-      nextStatus: 'resolved',
+      nextStatus: 'awaiting_verification',
+      actorRole: 'officer',
       completionSummary: 'Filled pothole with hot-mix asphalt and compacted.',
       requireResolutionProof: true,
       resolutionPhotoCount: 0,
@@ -199,7 +201,8 @@ describe('validateStatusTransition workflow rules', () => {
 
     const allowedWithPhoto = validateStatusTransition({
       currentStatus: 'in_progress',
-      nextStatus: 'resolved',
+      nextStatus: 'awaiting_verification',
+      actorRole: 'officer',
       completionSummary: 'Filled pothole with hot-mix asphalt and compacted.',
       requireResolutionProof: true,
       resolutionPhotoCount: 1,
@@ -208,12 +211,34 @@ describe('validateStatusTransition workflow rules', () => {
 
     const allowedWithoutProofPolicy = validateStatusTransition({
       currentStatus: 'in_progress',
-      nextStatus: 'resolved',
+      nextStatus: 'awaiting_verification',
+      actorRole: 'officer',
       completionSummary: 'Issue cleared on inspection.',
       requireResolutionProof: false,
       resolutionPhotoCount: 0,
     });
     expect(allowedWithoutProofPolicy.valid).toBe(true);
+
+    const directResolveBlocked = validateStatusTransition({
+      currentStatus: 'in_progress',
+      nextStatus: 'resolved',
+      actorRole: 'officer',
+      completionSummary: 'Attempting direct resolve bypass.',
+      requireResolutionProof: true,
+      resolutionPhotoCount: 1,
+    });
+    expect(directResolveBlocked.valid).toBe(false);
+    expect(directResolveBlocked.error).toContain('Supervisor Verification');
+
+    const directCloseBlocked = validateStatusTransition({
+      currentStatus: 'awaiting_verification',
+      nextStatus: 'closed',
+      actorRole: 'officer',
+    });
+    expect(directCloseBlocked.valid).toBe(false);
+
+    expect(getAllowedNextStatuses('in_progress', 'officer')).not.toContain('resolved');
+    expect(getAllowedNextStatuses('awaiting_verification', 'officer')).not.toContain('closed');
   });
 });
 
@@ -449,15 +474,22 @@ describe('OfficerComplaintDetailPage', () => {
       );
     });
 
-    // 2. Mark Resolved
+    // 2. Submit for Supervisor Verification (no direct Mark Complaint Resolved option)
+    expect(
+      screen.queryByRole('button', { name: /Mark Complaint Resolved/i }),
+    ).not.toBeInTheDocument();
+    const statusSelect = screen.getByLabelText('Change Status');
+    expect(within(statusSelect).queryByRole('option', { name: /resolved/i })).toBeNull();
+    expect(within(statusSelect).queryByRole('option', { name: /closed/i })).toBeNull();
+
     fireEvent.change(screen.getByLabelText(/Work Completion Description/i), {
       target: { value: 'Resurfaced 4 sq.m pothole and opened lane safely.' },
     });
-    fireEvent.click(screen.getByRole('button', { name: /Mark Complaint Resolved/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Submit for Supervisor Verification/i }));
     await waitFor(() => {
       expect(mockTransitionStatus).toHaveBeenCalledWith(
         expect.objectContaining({
-          nextStatus: 'resolved',
+          nextStatus: 'awaiting_verification',
           completionSummary: 'Resurfaced 4 sq.m pothole and opened lane safely.',
           resolutionPhotoCount: 1,
         }),

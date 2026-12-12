@@ -288,7 +288,25 @@ export const authService = {
         .maybeSingle();
 
       if (officerData) {
-        officer = officerData as OfficerProfile;
+        let resolvedOfficer: OfficerProfile | null = officerData as OfficerProfile;
+        if (role === 'supervisor') {
+          try {
+            const { data: saRows } = await supabase
+              .from('supervisor_assignments')
+              .select('id, is_active')
+              .eq('user_id', user.id);
+            if (
+              saRows &&
+              saRows.length > 0 &&
+              !saRows.some((sa) => (sa as { is_active?: boolean }).is_active === true)
+            ) {
+              resolvedOfficer = null;
+            }
+          } catch {
+            // Non-blocking fallback when supervisor_assignments is unavailable
+          }
+        }
+        officer = resolvedOfficer;
       }
     }
 

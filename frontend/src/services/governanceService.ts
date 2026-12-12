@@ -456,9 +456,33 @@ export const governanceService = {
       return { data: null, error: check.error };
     }
 
+    const nowIso = new Date().toISOString();
+    const trimmedNotes = params.notes.trim();
+    const updatePayload: Record<string, unknown> = {
+      status: params.decision,
+    };
+
+    if (params.decision === 'closed') {
+      if (params.complaint.supervisor_verification_status !== 'approved') {
+        updatePayload.supervisor_verification_status = 'approved';
+        updatePayload.supervisor_verified_by = params.actorUserId;
+        updatePayload.supervisor_verified_at = nowIso;
+        updatePayload.supervisor_verification_remarks = trimmedNotes;
+      }
+      if (!params.complaint.resolved_at) {
+        updatePayload.resolved_at = nowIso;
+      }
+    } else if (params.decision === 'reopened') {
+      updatePayload.supervisor_verification_status = 'rejected';
+      updatePayload.supervisor_verified_by = params.actorUserId;
+      updatePayload.supervisor_verified_at = nowIso;
+      updatePayload.supervisor_verification_remarks = trimmedNotes;
+      updatePayload.resolved_at = null;
+    }
+
     const { data: updated, error: updErr } = await supabase
       .from('complaints')
-      .update({ status: params.decision })
+      .update(updatePayload)
       .eq('id', params.complaint.id)
       .select('*')
       .single();
@@ -698,5 +722,164 @@ export const governanceService = {
     await insertRoleNotifications(disputeNotices);
 
     return { data: null, error: null };
+  },
+
+  /**
+   * Supervisor Resolution Verification workflow:
+   * - Approved -> marks complaint 'resolved' ('Supervisor Verified'), logs audit history, and notifies citizen & officer.
+   * - Rejected -> requires mandatory remarks (>= 5 chars), sets 'reopened' & 'supervisor_verification_status = rejected',
+   *   optionally reassigns to an active in-scope officer, and notifies officer & citizen.
+   */
+  async verifyResolutionBySupervisor(params: {
+    complaint: Complaint;
+    decision: 'approved' | 'rejected';
+    remarks: string;
+    actorUserId: string;
+    assignedOfficerUserId?: string | null;
+    reassignOfficer?: ScopedOfficerSummary | null;
+    accessToken?: string;
+  }): Promise<ServiceResult<Complaint>> {
+    if (!supabase) {
+      return { data: null, error: 'Supabase is not configured.', isUnconfigured: true };
+    }
+
+    const trimmedRemarks = params.remarks.trim();
+    if (params.decision === 'rejected' && trimmedRemarks.length < 5) {
+      return {
+        data: null,
+        error: 'Mandatory rejection remarks (minimum 5 characters) are required to return the complaint for rework.',
+      };
+    }
+
+    if (params.accessToken) {
+      try {
+        await fetchAiService(
+          `/api/v1/supervisor/complaints/${params.complaint.id}/verify-resolution`,
+          {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${params.accessToken}` },
+            body: JSON.stringify({
+              decision: params.decision,
+              remarks: trimmedRemarks || undefined,
+              reassign_officer_id:
+                params.decision === 'rejected' ? params.reassignOfficer?.id ?? null : null,
+            }),
+          },
+        );
+        const { data: refreshed } = await supabase
+          .from('complaints')
+          .select('*')
+          .eq('id', params.complaint.id)
+          .maybeSingle();
+        if (refreshed) {
+          return { data: refreshed as Complaint, error: null };
+        }
+      } catch (err) {
+        if (err instanceof Error && /(403|404|400|422)/.test(err.message)) {
+          return { data: null, error: err.message };
+        }
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    const effectiveRemarks =
+      trimmedRemarks || 'Supervisor verified completed field work and resolution evidence.';
+    const nextStatus: ComplaintStatus = params.decision === 'approved' ? 'resolved' : 'reopened';
+    const updatePayload: Record<string, unknown> = {
+      status: nextStatus,
+      supervisor_verification_status: params.decision,
+      supervisor_verified_by: params.actorUserId,
+      supervisor_verified_at: nowIso,
+      supervisor_verification_remarks: effectiveRemarks,
+      resolved_at: params.decision === 'approved' ? params.complaint.resolved_at || nowIso : null,
+    };
+
+    if (params.decision === 'rejected' && params.reassignOfficer) {
+      if (!params.reassignOfficer.is_active || !params.reassignOfficer.department_id) {
+        return { data: null, error: 'Selected replacement officer must be active and mapped to a department.' };
+      }
+      updatePayload.assigned_officer_id = params.reassignOfficer.id;
+      updatePayload.assigned_department_id = params.reassignOfficer.department_id;
+    }
+
+    const { data: updated, error: updErr } = await supabase
+      .from('complaints')
+      .update(updatePayload)
+      .eq('id', params.complaint.id)
+      .select('*')
+      .single();
+
+    if (updErr) {
+      return { data: null, error: updErr.message };
+    }
+
+    const historyRemark =
+      params.decision === 'approved'
+        ? `Supervisor verified resolution: ${effectiveRemarks}`
+        : `Supervisor rejected resolution and reopened: ${effectiveRemarks}`;
+
+    await supabase.from('complaint_history').insert({
+      complaint_id: params.complaint.id,
+      changed_by: params.actorUserId,
+      old_status: params.complaint.status,
+      new_status: nextStatus,
+      remarks: historyRemark,
+    });
+
+    const notices: Array<Record<string, unknown>> = [];
+    if (params.decision === 'approved') {
+      notices.push(
+        {
+          user_id: params.complaint.citizen_id,
+          complaint_id: params.complaint.id,
+          title: `Your Complaint Has Been Resolved! (${params.complaint.complaint_number})`,
+          message: `Your complaint ${params.complaint.complaint_number} (${params.complaint.category}) has been verified and resolved by the Zone Supervisor. Remarks: ${effectiveRemarks}. Please review and submit your feedback.`,
+          notification_type: 'resolution',
+          target_role: 'citizen',
+          is_read: false,
+        },
+        {
+          user_id: params.complaint.citizen_id,
+          complaint_id: params.complaint.id,
+          title: `Feedback Requested: ${params.complaint.complaint_number}`,
+          message: 'Supervisor verification is complete. Please rate and confirm the completed resolution.',
+          notification_type: 'feedback_request',
+          target_role: 'citizen',
+          is_read: false,
+        },
+      );
+    } else {
+      notices.push({
+        user_id: params.complaint.citizen_id,
+        complaint_id: params.complaint.id,
+        title: `Rework Ordered After Inspection: ${params.complaint.complaint_number}`,
+        message: `Zone Supervisor requested field rework before closing ${params.complaint.complaint_number}: ${effectiveRemarks}`,
+        notification_type: 'status_update',
+        target_role: 'citizen',
+        is_read: false,
+      });
+    }
+
+    const notifyOfficerUid =
+      (params.decision === 'rejected' && params.reassignOfficer?.user_id) ||
+      params.assignedOfficerUserId;
+    if (notifyOfficerUid && notifyOfficerUid !== params.actorUserId) {
+      notices.push({
+        user_id: notifyOfficerUid,
+        complaint_id: params.complaint.id,
+        title:
+          params.decision === 'approved'
+            ? `Work Approved by Supervisor: ${params.complaint.complaint_number}`
+            : `Action Required — Verification Rejected: ${params.complaint.complaint_number}`,
+        message: effectiveRemarks,
+        notification_type: params.decision === 'approved' ? 'status_update' : 'escalation',
+        target_role: 'officer',
+        is_read: false,
+      });
+    }
+
+    await insertRoleNotifications(notices);
+
+    return { data: updated as Complaint, error: null };
   },
 };

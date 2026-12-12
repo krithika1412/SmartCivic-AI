@@ -149,6 +149,10 @@ export interface Complaint {
     | 'partially_resolved'
     | 'not_resolved';
   reopen_count?: number;
+  supervisor_verification_status?: 'not_requested' | 'pending' | 'approved' | 'rejected';
+  supervisor_verified_by?: string | null;
+  supervisor_verified_at?: string | null;
+  supervisor_verification_remarks?: string | null;
 }
 
 export type MediaPurpose =

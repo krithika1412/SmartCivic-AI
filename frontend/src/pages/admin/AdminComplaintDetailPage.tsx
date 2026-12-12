@@ -17,6 +17,7 @@ import { ConfirmDialog } from '@/components/common/ConfirmDialog';
 import { ErrorState } from '@/components/common/ErrorState';
 import { LoadingState } from '@/components/common/LoadingState';
 import { PageHeader } from '@/components/common/PageHeader';
+import { RoutingAuditCard } from '@/components/common/RoutingAuditCard';
 import { ComplaintSeverityBadge, ComplaintStatusBadge } from '@/components/common/StatusBadge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -108,7 +109,8 @@ export function AdminComplaintDetailPage() {
     );
   }
 
-  const { complaint, department, ward, zone, assignedOfficerLabel, history } = workspace;
+  const { complaint, department, ward, zone, assignedOfficerLabel, history, routingAudit } =
+    workspace;
   const effectiveOfficerId =
     selectedOfficerId || complaint.assigned_officer_id || fieldOfficers[0]?.id || '';
   const effectiveSeverity: ComplaintSeverity = overrideSeverityVal || complaint.severity;
@@ -235,6 +237,16 @@ export function AdminComplaintDetailPage() {
             </Button>
           </>
         }
+      />
+
+      {/* Routing Audit Trail */}
+      <RoutingAuditCard
+        complaint={complaint}
+        ward={ward}
+        zone={zone}
+        department={department}
+        assignedOfficerLabel={assignedOfficerLabel}
+        routingAudit={routingAudit}
       />
 
       {/* AI Analysis & Routing Audit */}

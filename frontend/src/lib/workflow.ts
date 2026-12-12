@@ -1,4 +1,4 @@
-import type { ComplaintStatus } from '@/types';
+import type { ComplaintStatus, UserRole } from '@/types';
 
 export const WORKFLOW_TRANSITIONS: Record<ComplaintStatus, ComplaintStatus[]> = {
   submitted: ['triaged', 'assigned', 'accepted', 'escalated', 'rejected'],
@@ -15,13 +15,23 @@ export const WORKFLOW_TRANSITIONS: Record<ComplaintStatus, ComplaintStatus[]> = 
   reopened: ['accepted', 'in_progress', 'awaiting_verification', 'escalated', 'rejected'],
 };
 
-export function getAllowedNextStatuses(currentStatus: ComplaintStatus): ComplaintStatus[] {
-  return WORKFLOW_TRANSITIONS[currentStatus] ?? [];
+const OFFICER_RESTRICTED_FINAL_STATUSES = new Set<ComplaintStatus>(['resolved', 'closed']);
+
+export function getAllowedNextStatuses(
+  currentStatus: ComplaintStatus,
+  actorRole?: UserRole,
+): ComplaintStatus[] {
+  const allowed = WORKFLOW_TRANSITIONS[currentStatus] ?? [];
+  if (actorRole === 'officer') {
+    return allowed.filter((status) => !OFFICER_RESTRICTED_FINAL_STATUSES.has(status));
+  }
+  return allowed;
 }
 
 export interface TransitionValidationInput {
   currentStatus: ComplaintStatus;
   nextStatus: ComplaintStatus;
+  actorRole?: UserRole;
   remarks?: string;
   completionSummary?: string;
   requireResolutionProof?: boolean;
@@ -36,7 +46,15 @@ export interface TransitionValidationResult {
 export function validateStatusTransition(
   input: TransitionValidationInput,
 ): TransitionValidationResult {
-  const allowed = getAllowedNextStatuses(input.currentStatus);
+  if (input.actorRole === 'officer' && OFFICER_RESTRICTED_FINAL_STATUSES.has(input.nextStatus)) {
+    return {
+      valid: false,
+      error:
+        'Officers cannot mark complaints resolved or closed directly. Submit completed work for Supervisor Verification instead.',
+    };
+  }
+
+  const allowed = getAllowedNextStatuses(input.currentStatus, input.actorRole);
   if (!allowed.includes(input.nextStatus)) {
     return {
       valid: false,
@@ -71,19 +89,22 @@ export function validateStatusTransition(
     }
   }
 
-  if (input.nextStatus === 'resolved') {
+  if (input.nextStatus === 'resolved' || input.nextStatus === 'awaiting_verification') {
     const summaryText = (input.completionSummary ?? input.remarks ?? '').trim();
     if (summaryText.length < 5) {
       return {
         valid: false,
-        error: 'Work completion description / remarks are required before marking resolved.',
+        error:
+          input.nextStatus === 'awaiting_verification'
+            ? 'Work completion description / remarks are required before submitting for supervisor verification.'
+            : 'Work completion description / remarks are required before marking resolved.',
       };
     }
     if (input.requireResolutionProof !== false && (input.resolutionPhotoCount ?? 0) < 1) {
       return {
         valid: false,
         error:
-          'This department requires at least one uploaded resolution proof photo before marking resolved.',
+          'This department requires at least one uploaded resolution proof photo before submitting completion.',
       };
     }
   }

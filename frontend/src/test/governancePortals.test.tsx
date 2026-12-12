@@ -44,6 +44,7 @@ const mockListEscalationsInScope = vi.fn();
 const mockAssignOrReassign = vi.fn();
 const mockReviewEscalation = vi.fn();
 const mockReviewCompletedWork = vi.fn();
+const mockVerifyResolutionBySupervisor = vi.fn();
 const mockContactDeptHead = vi.fn();
 vi.mock('@/services/governanceService', () => ({
   governanceService: {
@@ -54,6 +55,7 @@ vi.mock('@/services/governanceService', () => ({
     assignOrReassignComplaint: (...args: unknown[]) => mockAssignOrReassign(...args),
     reviewEscalation: (...args: unknown[]) => mockReviewEscalation(...args),
     reviewCompletedWork: (...args: unknown[]) => mockReviewCompletedWork(...args),
+    verifyResolutionBySupervisor: (...args: unknown[]) => mockVerifyResolutionBySupervisor(...args),
     contactDepartmentHead: (...args: unknown[]) => mockContactDeptHead(...args),
   },
 }));
@@ -523,5 +525,89 @@ describe('StaffGovernanceDetailPage & Scope Security', () => {
     );
 
     expect(await screen.findByText(/North Zone \(NZ\) • All Departments in Zone/)).toBeInTheDocument();
+  });
+
+  it('shows only Approve Resolution and Reject & Reopen to Supervisors on pending verification tickets', async () => {
+    const awaitingTicket: Complaint = {
+      ...sampleComplaints[1],
+      id: 'c-await-sup',
+      complaint_number: 'SC-2026-3105',
+      status: 'awaiting_verification',
+      supervisor_verification_status: 'pending',
+    };
+    mockVerifyResolutionBySupervisor.mockResolvedValue({
+      data: { ...awaitingTicket, status: 'resolved', supervisor_verification_status: 'approved' },
+      error: null,
+    });
+    mockGetWorkspace.mockResolvedValue({
+      data: {
+        complaint: awaitingTicket,
+        department: {
+          id: 'dept-roads',
+          department_name: 'Roads & Public Works',
+          department_code: 'RPW',
+          is_active: true,
+        },
+        ward: wards[1],
+        zone: zones[0],
+        assignedOfficerLabel: 'Officer Karthik (Junior Engineer)',
+        history: [],
+        citizenPhotos: [],
+        inspectionPhotos: [],
+        resolutionPhotos: [],
+      },
+      error: null,
+    });
+
+    const supervisorProfile: UserProfile = {
+      id: 'sup-user-2',
+      full_name: 'Zone Supervisor',
+      email: 'supervisor@civic.gov',
+      role: 'supervisor',
+      officer: {
+        id: 'off-sup-2',
+        user_id: 'sup-user-2',
+        department_id: null,
+        ward_id: null,
+        zone_id: 'zone-1',
+        designation: 'Zone Supervisor',
+        availability_status: 'available',
+        is_active: true,
+      },
+    };
+
+    render(
+      <MemoryRouter initialEntries={['/supervisor/complaints/c-await-sup']}>
+        <AuthContext.Provider value={makeAuth(supervisorProfile)}>
+          <Routes>
+            <Route path="/supervisor/complaints/:id" element={<StaffGovernanceDetailPage />} />
+          </Routes>
+        </AuthContext.Provider>
+      </MemoryRouter>,
+    );
+
+    expect(
+      await screen.findByText(/SC-2026-3105 — Pothole patch repair completed/),
+    ).toBeInTheDocument();
+
+    expect(screen.getByRole('button', { name: /Approve Resolution/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Reject & Reopen/i })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Approve & Close/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Reopen Complaint/i })).not.toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText(/Verification \/ Reopen Remarks/i), {
+      target: { value: 'Verified road patching quality and clean curb.' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Approve Resolution/i }));
+
+    await waitFor(() => {
+      expect(mockVerifyResolutionBySupervisor).toHaveBeenCalledWith(
+        expect.objectContaining({
+          decision: 'approved',
+          remarks: 'Verified road patching quality and clean curb.',
+          actorUserId: 'sup-user-2',
+        }),
+      );
+    });
   });
 });

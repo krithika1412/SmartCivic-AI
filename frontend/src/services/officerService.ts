@@ -10,6 +10,7 @@ import type {
   ComplaintStatus,
   Department,
   MediaPurpose,
+  RoutingHistoryEntry,
   ServiceResult,
   Ward,
   Zone,
@@ -22,6 +23,7 @@ export interface OfficerComplaintFullDetail {
   zone: Zone | null;
   assignedOfficerLabel: string | null;
   history: ComplaintHistory[];
+  routingAudit?: RoutingHistoryEntry[];
   citizenPhotos: Array<ComplaintMedia & { signedUrl: string | null }>;
   inspectionPhotos: Array<ComplaintMedia & { signedUrl: string | null }>;
   resolutionPhotos: Array<ComplaintMedia & { signedUrl: string | null }>;
@@ -54,7 +56,7 @@ export const officerService = {
 
     const complaint = row as Complaint;
 
-    const [historyRes, mediaRes, deptRes, wardRes, zoneRes, officerRes] = await Promise.all([
+    const [historyRes, mediaRes, deptRes, wardRes, zoneRes, officerRes, routingRes] = await Promise.all([
       complaintService.listComplaintHistory(complaint.id),
       supabase
         .from('complaint_media')
@@ -91,6 +93,14 @@ export const officerService = {
             .eq('id', complaint.assigned_officer_id)
             .maybeSingle()
         : Promise.resolve({ data: null, error: null }),
+      supabase
+        .from('routing_history')
+        .select(
+          'id, complaint_id, category, subcategory, ward_id, zone_id, department_id, officer_id, fallback_officer_id, routing_status, routing_priority, used_fallback, escalated, explanation, created_at',
+        )
+        .eq('complaint_id', complaint.id)
+        .order('created_at', { ascending: false })
+        .limit(10),
     ]);
 
     let assignedOfficerLabel: string | null = null;
@@ -128,6 +138,7 @@ export const officerService = {
         zone: (zoneRes.data as Zone | null) ?? null,
         assignedOfficerLabel,
         history: historyRes.data ?? [],
+        routingAudit: (routingRes.data ?? []) as RoutingHistoryEntry[],
         citizenPhotos,
         inspectionPhotos,
         resolutionPhotos,
@@ -152,6 +163,7 @@ export const officerService = {
     const validation = validateStatusTransition({
       currentStatus: params.complaint.status,
       nextStatus: params.nextStatus,
+      actorRole: 'officer',
       remarks: params.remarks,
       completionSummary: params.completionSummary,
       requireResolutionProof: params.requireResolutionProof,
@@ -162,23 +174,30 @@ export const officerService = {
       return { data: null, error: validation.error };
     }
 
+    const effectiveNextStatus: ComplaintStatus = params.nextStatus;
+
     const nowIso = new Date().toISOString();
     const updateFields: Record<string, unknown> = {
-      status: params.nextStatus,
+      status: effectiveNextStatus,
     };
 
-    if (params.nextStatus === 'accepted' && !params.complaint.accepted_at) {
+    if (effectiveNextStatus === 'accepted' && !params.complaint.accepted_at) {
       updateFields.accepted_at = nowIso;
     }
-    if (params.nextStatus === 'in_progress' && !params.complaint.started_at) {
+    if (effectiveNextStatus === 'in_progress' && !params.complaint.started_at) {
       updateFields.started_at = nowIso;
     }
-    if (params.nextStatus === 'resolved') {
+    if (effectiveNextStatus === 'awaiting_verification') {
+      updateFields.supervisor_verification_status = 'pending';
+      updateFields.work_completion_summary =
+        params.completionSummary?.trim() || params.remarks?.trim() || null;
+    }
+    if (effectiveNextStatus === 'resolved') {
       updateFields.resolved_at = nowIso;
       updateFields.work_completion_summary =
         params.completionSummary?.trim() || params.remarks?.trim() || null;
     }
-    if (params.nextStatus === 'rejected') {
+    if (effectiveNextStatus === 'rejected') {
       updateFields.rejection_reason = params.remarks?.trim() || null;
     }
 
@@ -196,18 +215,21 @@ export const officerService = {
     const historyRemark =
       params.remarks?.trim() ||
       params.completionSummary?.trim() ||
-      `Officer updated status to ${params.nextStatus.replace('_', ' ')}`;
+      `Officer updated status to ${effectiveNextStatus.replace('_', ' ')}`;
 
     await supabase.from('complaint_history').insert({
       complaint_id: params.complaint.id,
       changed_by: params.officerUserId,
       old_status: params.complaint.status,
-      new_status: params.nextStatus,
-      remarks: historyRemark,
+      new_status: effectiveNextStatus,
+      remarks:
+        effectiveNextStatus === 'awaiting_verification'
+          ? `Submitted for Supervisor Verification: ${historyRemark}`
+          : historyRemark,
     });
 
     let departmentLabel = 'Responsible Department';
-    if (params.nextStatus === 'resolved' && params.complaint.assigned_department_id) {
+    if (effectiveNextStatus === 'resolved' && params.complaint.assigned_department_id) {
       try {
         const { data: deptRow } = await supabase
           .from('departments')
@@ -230,29 +252,33 @@ export const officerService = {
     });
 
     const statusTitle =
-      params.nextStatus === 'accepted'
+      effectiveNextStatus === 'accepted'
         ? `Officer Accepted: ${params.complaint.complaint_number}`
-        : params.nextStatus === 'in_progress'
+        : effectiveNextStatus === 'in_progress'
           ? `Work Started: ${params.complaint.complaint_number}`
-          : params.nextStatus === 'on_hold'
+          : effectiveNextStatus === 'on_hold'
             ? `Complaint ${params.complaint.complaint_number} Put On Hold`
-            : params.nextStatus === 'rejected'
+            : effectiveNextStatus === 'rejected'
               ? `Complaint ${params.complaint.complaint_number} Rejected`
-              : params.nextStatus === 'resolved'
-                ? `Your Complaint Has Been Resolved! (${params.complaint.complaint_number})`
-                : `Complaint ${params.complaint.complaint_number} ${params.nextStatus.replace('_', ' ')}`;
+              : effectiveNextStatus === 'awaiting_verification'
+                ? `Work Completed — Pending Supervisor Verification: ${params.complaint.complaint_number}`
+                : effectiveNextStatus === 'resolved'
+                  ? `Your Complaint Has Been Resolved! (${params.complaint.complaint_number})`
+                  : `Complaint ${params.complaint.complaint_number} ${effectiveNextStatus.replace('_', ' ')}`;
 
     const statusMessage =
-      params.nextStatus === 'resolved'
+      effectiveNextStatus === 'resolved'
         ? `Your complaint ${params.complaint.complaint_number} (${params.complaint.category}) has been marked as resolved by ${departmentLabel} on ${resolvedDateStr}. Remarks: ${historyRemark}. Please review the resolution details and provide your feedback.`
-        : params.nextStatus === 'on_hold'
-          ? `Complaint ${params.complaint.complaint_number} was placed on hold. Reason: ${historyRemark}`
-          : params.nextStatus === 'rejected'
-            ? `Complaint ${params.complaint.complaint_number} was closed as rejected. Reason: ${historyRemark}`
-            : historyRemark;
+        : effectiveNextStatus === 'awaiting_verification'
+          ? `Field work for ${params.complaint.complaint_number} is complete and awaiting Zone Supervisor verification. Completion summary: ${historyRemark}`
+          : effectiveNextStatus === 'on_hold'
+            ? `Complaint ${params.complaint.complaint_number} was placed on hold. Reason: ${historyRemark}`
+            : effectiveNextStatus === 'rejected'
+              ? `Complaint ${params.complaint.complaint_number} was closed as rejected. Reason: ${historyRemark}`
+              : historyRemark;
 
     let shouldInsertResolutionNotif = true;
-    if (params.nextStatus === 'resolved') {
+    if (effectiveNextStatus === 'resolved') {
       try {
         const { data: existingRes } = await supabase
           .from('notifications')
@@ -278,19 +304,19 @@ export const officerService = {
     }
 
     const notificationsToInsert: Array<Record<string, unknown>> = [];
-    if (params.nextStatus !== 'resolved' || shouldInsertResolutionNotif) {
+    if (effectiveNextStatus !== 'resolved' || shouldInsertResolutionNotif) {
       notificationsToInsert.push({
         user_id: params.complaint.citizen_id,
         complaint_id: params.complaint.id,
         title: statusTitle,
         message: statusMessage,
-        notification_type: params.nextStatus === 'resolved' ? 'resolution' : 'status_update',
+        notification_type: effectiveNextStatus === 'resolved' ? 'resolution' : 'status_update',
         target_role: 'citizen',
         is_read: false,
       });
     }
 
-    if (params.nextStatus === 'resolved' && shouldInsertResolutionNotif) {
+    if (effectiveNextStatus === 'resolved' && shouldInsertResolutionNotif) {
       notificationsToInsert.push({
         user_id: params.complaint.citizen_id,
         complaint_id: params.complaint.id,

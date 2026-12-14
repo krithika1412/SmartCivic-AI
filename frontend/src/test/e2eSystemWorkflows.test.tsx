@@ -91,6 +91,8 @@ describe('Prompt 20 — Complete E2E System Workflows', () => {
     vi.spyOn(locationService, 'captureBrowserLocation').mockResolvedValue({
       latitude: 12.9752,
       longitude: 77.5901,
+      accuracy: 18,
+      isApproximate: false,
       error: null,
       permissionDenied: false,
     });

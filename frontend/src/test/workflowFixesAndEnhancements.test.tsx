@@ -991,4 +991,99 @@ describe('Complaint workflow bug fixes & enhancements', () => {
     });
     expect(await screen.findByRole('button', { name: /Track This Complaint/i })).toBeInTheDocument();
   });
+
+  it('shows GPS accuracy, warns clearly on coarse network/IP fixes (> 1000 m), and handles timeout cleanly', async () => {
+    vi.spyOn(complaintService, 'listCategories').mockResolvedValue({ data: [], error: null });
+    vi.spyOn(wardService, 'listZones').mockResolvedValue({ data: [], error: null });
+    vi.spyOn(wardService, 'listWards').mockResolvedValue({ data: [], error: null });
+    vi.spyOn(locationService, 'reverseGeocode').mockResolvedValue({
+      address: 'Virudhachalam - Tholudur Road, Tittakudi, Cuddalore, Tamil Nadu, India',
+      city: 'Tittakudi',
+      street: 'Virudhachalam - Tholudur Road',
+      district: 'Cuddalore',
+      state: 'Tamil Nadu',
+    });
+    vi.spyOn(locationService, 'resolveWardAndZone').mockResolvedValue({
+      verified: false,
+      wardId: null,
+      wardCode: null,
+      wardName: null,
+      zoneId: null,
+      zoneCode: null,
+      zoneName: null,
+      confidence: 0,
+      requiresStaffVerification: true,
+      status: 'unverified_outside_boundaries',
+      message: 'Coordinates fall outside supported municipal ward boundaries.',
+    });
+
+    const captureSpy = vi
+      .spyOn(locationService, 'captureBrowserLocation')
+      // 1st click: geolocation timeout
+      .mockResolvedValueOnce({
+        latitude: null,
+        longitude: null,
+        accuracy: null,
+        isApproximate: false,
+        permissionDenied: false,
+        error:
+          'Location request timed out after 15 seconds while acquiring a GPS fix. Try again, or use address search, map pin, or manual ward selection.',
+      })
+      // 2nd click: coarse IP/network location (> 1000 m)
+      .mockResolvedValueOnce({
+        latitude: 11.4022,
+        longitude: 79.1211,
+        accuracy: 18500,
+        isApproximate: true,
+        permissionDenied: false,
+        error: null,
+      })
+      // 3rd click: accurate GPS fix (<= 1000 m)
+      .mockResolvedValueOnce({
+        latitude: 12.9752,
+        longitude: 77.5901,
+        accuracy: 22,
+        isApproximate: false,
+        permissionDenied: false,
+        error: null,
+      });
+
+    render(
+      <AuthContext.Provider value={makeAuth('citizen')}>
+        <MemoryRouter>
+          <SubmitComplaintPage />
+        </MemoryRouter>
+      </AuthContext.Provider>,
+    );
+
+    fireEvent.change(screen.getByLabelText('Complaint Title'), {
+      target: { value: 'Broken streetlight pole' },
+    });
+    fireEvent.change(screen.getByLabelText('Detailed Description'), {
+      target: { value: 'Streetlight pole leaning dangerously near junction.' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Continue to Location/i }));
+
+    // 1. Timeout surfaces clean error without blocking manual selection
+    const gpsBtn = await screen.findByRole('button', { name: /Use My Current Location/i });
+    fireEvent.click(gpsBtn);
+    expect(await screen.findByText(/timed out after 15 seconds/i)).toBeInTheDocument();
+    expect(screen.queryByTestId('gps-accuracy-warning')).not.toBeInTheDocument();
+
+    // 2. Coarse fix (> 1000 m) shows approximate label & warning, never precise GPS
+    fireEvent.click(gpsBtn);
+    const approxWarn = await screen.findByTestId('gps-accuracy-warning');
+    expect(approxWarn).toHaveTextContent(/Approximate location detected/i);
+    expect(approxWarn).toHaveTextContent(/Address Search/i);
+    expect(screen.getByText(/11\.40220, 79\.12110.*±18500 m.*Approximate Location/)).toBeInTheDocument();
+    expect(screen.queryByText(/• GPS$/)).not.toBeInTheDocument();
+
+    // 3. Accurate fix (<= 1000 m) clears warning and shows ±22 m GPS accuracy
+    fireEvent.click(gpsBtn);
+    await waitFor(() => {
+      expect(screen.getByText(/12\.97520, 77\.59010 • ±22 m • GPS/)).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId('gps-accuracy-warning')).not.toBeInTheDocument();
+    expect(captureSpy).toHaveBeenCalledTimes(3);
+  });
 });

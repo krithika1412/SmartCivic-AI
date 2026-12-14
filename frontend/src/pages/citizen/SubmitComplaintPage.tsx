@@ -48,6 +48,7 @@ import {
   type DuplicateCheckResult,
 } from '@/services/duplicateService';
 import {
+  APPROXIMATE_LOCATION_ACCURACY_METERS,
   locationService,
   type WardResolutionSummary,
 } from '@/services/locationService';
@@ -121,6 +122,8 @@ export function SubmitComplaintPage() {
   const [wardResolution, setWardResolution] = useState<WardResolutionSummary | null>(null);
   const [isLocating, setIsLocating] = useState(false);
   const [isGeocoding, setIsGeocoding] = useState(false);
+  const [gpsAccuracyMeters, setGpsAccuracyMeters] = useState<number | null>(null);
+  const [gpsAccuracyWarning, setGpsAccuracyWarning] = useState<string | null>(null);
   const [locationHint, setLocationHint] = useState<string | null>(null);
   const [geocodeWarning, setGeocodeWarning] = useState<string | null>(null);
 
@@ -280,6 +283,8 @@ export function SubmitComplaintPage() {
     setIsLocating(true);
     setLocationHint(null);
     setGeocodeWarning(null);
+    setGpsAccuracyMeters(null);
+    setGpsAccuracyWarning(null);
     const capture = await locationService.captureBrowserLocation();
     setIsLocating(false);
 
@@ -293,7 +298,28 @@ export function SubmitComplaintPage() {
       return;
     }
 
+    const accuracyMeters =
+      typeof capture.accuracy === 'number' && Number.isFinite(capture.accuracy)
+        ? Math.round(capture.accuracy)
+        : null;
+    const isApprox =
+      Boolean(capture.isApproximate) ||
+      (accuracyMeters !== null && accuracyMeters > APPROXIMATE_LOCATION_ACCURACY_METERS);
+    setGpsAccuracyMeters(accuracyMeters);
+
     await applyCoordinates(capture.latitude, capture.longitude);
+
+    if (isApprox && accuracyMeters !== null) {
+      const approxKm = (accuracyMeters / 1000).toFixed(1);
+      const warnMsg = `Approximate location detected (±${accuracyMeters} m / ~${approxKm} km, likely ISP or network-based). This may not match your actual street — please verify using Address Search (Option B) or click/drag the map pin.`;
+      setGpsAccuracyWarning(warnMsg);
+      toast.warning(
+        `Approximate location detected (±${approxKm} km). Verify with address search or map pin.`,
+      );
+      return;
+    }
+
+    setGpsAccuracyWarning(null);
     toast.success('GPS location captured. You can drag the marker to refine.');
   };
 
@@ -316,6 +342,8 @@ export function SubmitComplaintPage() {
     setLocationSearchQuery(item.displayName);
     setAddress(item.displayName);
     if (item.city) setCity(item.city);
+    setGpsAccuracyMeters(null);
+    setGpsAccuracyWarning(null);
     await applyCoordinates(item.latitude, item.longitude);
   };
 
@@ -999,6 +1027,8 @@ export function SubmitComplaintPage() {
                         setLongitude(null);
                         setWardResolution(null);
                         setGeocodeWarning(null);
+                        setGpsAccuracyMeters(null);
+                        setGpsAccuracyWarning(null);
                       }}
                     >
                       Clear Pin
@@ -1085,9 +1115,21 @@ export function SubmitComplaintPage() {
 
             <div className="flex flex-wrap items-center gap-3">
               {latitude !== null && longitude !== null ? (
-                <Badge variant="teal">
+                <Badge
+                  variant={
+                    gpsAccuracyMeters !== null &&
+                    gpsAccuracyMeters > APPROXIMATE_LOCATION_ACCURACY_METERS
+                      ? 'warning'
+                      : 'teal'
+                  }
+                >
                   <MapPin className="h-3 w-3" />
                   {latitude.toFixed(5)}, {longitude.toFixed(5)}
+                  {gpsAccuracyMeters !== null
+                    ? gpsAccuracyMeters > APPROXIMATE_LOCATION_ACCURACY_METERS
+                      ? ` • ±${gpsAccuracyMeters} m (~${(gpsAccuracyMeters / 1000).toFixed(1)} km) • Approximate Location`
+                      : ` • ±${gpsAccuracyMeters} m • GPS`
+                    : ''}
                 </Badge>
               ) : (
                 <span className="text-xs text-slate-500">
@@ -1102,6 +1144,16 @@ export function SubmitComplaintPage() {
                 </span>
               ) : null}
             </div>
+
+            {gpsAccuracyWarning ? (
+              <div
+                role="alert"
+                data-testid="gps-accuracy-warning"
+                className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950"
+              >
+                {gpsAccuracyWarning}
+              </div>
+            ) : null}
 
             {geocodeWarning ? (
               <div
@@ -1169,6 +1221,8 @@ export function SubmitComplaintPage() {
               }
               wards={wards}
               onLocationSelect={(lat, lng) => {
+                setGpsAccuracyMeters(null);
+                setGpsAccuracyWarning(null);
                 void applyCoordinates(lat, lng);
               }}
               heightClassName="h-72"

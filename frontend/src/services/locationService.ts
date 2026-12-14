@@ -7,9 +7,13 @@ import {
 import { wardService, type WardLookupResult } from '@/services/wardService';
 import type { Complaint, Ward } from '@/types';
 
+export const APPROXIMATE_LOCATION_ACCURACY_METERS = 1000;
+
 export interface GeolocationCaptureResult {
   latitude: number | null;
   longitude: number | null;
+  accuracy?: number | null;
+  isApproximate?: boolean;
   error: string | null;
   permissionDenied: boolean;
 }
@@ -45,6 +49,8 @@ export const locationService = {
       return {
         latitude: null,
         longitude: null,
+        accuracy: null,
+        isApproximate: false,
         permissionDenied: false,
         error: 'Browser geolocation is unavailable. Use location search, map pin, or manual ward selection.',
       };
@@ -53,25 +59,39 @@ export const locationService = {
     return new Promise((resolve) => {
       navigator.geolocation.getCurrentPosition(
         (pos) => {
+          const rawAccuracy = pos.coords.accuracy;
+          const accuracy =
+            typeof rawAccuracy === 'number' && Number.isFinite(rawAccuracy) && rawAccuracy >= 0
+              ? Math.round(rawAccuracy)
+              : null;
+          const isApproximate =
+            accuracy !== null && accuracy > APPROXIMATE_LOCATION_ACCURACY_METERS;
           resolve({
             latitude: Number(pos.coords.latitude.toFixed(6)),
             longitude: Number(pos.coords.longitude.toFixed(6)),
+            accuracy,
+            isApproximate,
             permissionDenied: false,
             error: null,
           });
         },
         (err) => {
-          const denied = err.code === err.PERMISSION_DENIED;
+          const denied = err.code === (err.PERMISSION_DENIED ?? 1);
+          const timedOut = err.code === (err.TIMEOUT ?? 3);
           resolve({
             latitude: null,
             longitude: null,
+            accuracy: null,
+            isApproximate: false,
             permissionDenied: denied,
             error: denied
               ? 'Location permission was denied. You can search an address, drop a map pin, or select your ward manually.'
-              : 'Unable to acquire GPS fix. Select your ward manually or search your address.',
+              : timedOut
+                ? 'Location request timed out after 15 seconds while acquiring a GPS fix. Try again, or use address search, map pin, or manual ward selection.'
+                : 'Unable to acquire GPS fix. Select your ward manually or search your address.',
           });
         },
-        { enableHighAccuracy: true, timeout: 10000 },
+        { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 },
       );
     });
   },

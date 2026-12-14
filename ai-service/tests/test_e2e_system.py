@@ -87,12 +87,14 @@ class EndToEndSystemTests(unittest.TestCase):
                 {"category": "Drainage and sewage", "severity": "Medium", "resolution_hours": 48, "is_active": True},
             ],
             "officers": [
-                {"id": "off-drain-1", "user_id": "u-off-1", "department_id": "dept-drain", "ward_id": None, "zone_id": "zone-1", "designation": "Drainage Insp", "availability_status": "available", "escalation_supervisor_id": "u-sup-1", "is_active": True},
+                {"id": "off-drain-zoned", "user_id": "u-off-zoned", "department_id": "dept-drain", "ward_id": "w-1", "zone_id": "zone-1", "designation": "Zoned Drainage Insp", "availability_status": "available", "escalation_supervisor_id": "u-sup-1", "is_active": True},
+                {"id": "off-drain-1", "user_id": "u-off-1", "department_id": "dept-drain", "ward_id": None, "zone_id": None, "designation": "Citywide Reserve Insp", "availability_status": "available", "escalation_supervisor_id": "u-sup-1", "is_active": True},
                 {"id": "off-sup-1", "user_id": "u-sup-1", "department_id": "dept-drain", "ward_id": None, "zone_id": "zone-1", "designation": "Supervisor", "availability_status": "available", "escalation_supervisor_id": None, "is_active": True},
             ],
             "users": [
                 {"id": "cit-100", "role": "citizen", "full_name": "Citizen 100"},
-                {"id": "u-off-1", "role": "officer", "full_name": "Drain Officer"},
+                {"id": "u-off-zoned", "role": "officer", "full_name": "Zoned Drain Officer"},
+                {"id": "u-off-1", "role": "officer", "full_name": "Citywide Drain Officer"},
                 {"id": "u-sup-1", "role": "supervisor", "full_name": "Zone Supervisor"},
             ],
             "routing_fallback_rules": [

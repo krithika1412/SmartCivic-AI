@@ -127,6 +127,7 @@ export function AdminComplaintDetailPage() {
       targetOfficer,
       actorUserId: adminUserId,
       reason: reassignReason.trim() || 'Reassigned by System Administrator.',
+      accessToken,
     });
     setIsReassigning(false);
     setPendingAction(null);

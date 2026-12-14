@@ -626,14 +626,21 @@ class ComplaintRoutingService:
                 if o.get("is_active") is True
                 and o.get("availability_status") == "available"
                 and o.get("department_id") in dept_family_ids
-                and (zone_id is None or o.get("zone_id") == zone_id)
+                and (
+                    o.get("zone_id") == zone_id
+                    if zone_id is not None
+                    else o.get("zone_id") is None
+                )
                 and user_by_id.get(o["user_id"], {}).get("role") == "officer"
             ]
             if zone_candidates:
                 zone_candidates.sort(key=sort_key)
                 fallback_officer = zone_candidates[0]
 
-        if not fallback_officer and strategy in ("department_head", "zone_least_loaded", "designated_officer"):
+        if not fallback_officer and (
+            strategy == "department_head"
+            or (zone_id is not None and strategy in ("zone_least_loaded", "designated_officer"))
+        ):
             head_candidates = [
                 o
                 for o in officers

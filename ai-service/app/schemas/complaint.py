@@ -1,4 +1,4 @@
-from typing import Optional
+from typing import Any, Dict, Optional
 from pydantic import BaseModel, Field, field_validator
 
 from app.core.security import sanitize_plain_text
@@ -190,4 +190,22 @@ class CorroborateComplaintResponse(BaseModel):
 
     complaint_number: str
     status: str
+    message: str
+
+
+class StaffComplaintAssignRequest(BaseModel):
+    """Authorized staff request to assign or reassign a complaint to an active officer."""
+
+    officer_id: str = Field(..., min_length=1, max_length=64)
+    reason: str = Field(..., min_length=5, max_length=1500)
+    pending_reassignment_id: Optional[str] = Field(default=None, max_length=64)
+
+
+class StaffComplaintAssignResponse(BaseModel):
+    """Result after authorized staff assignment with synchronized routing audit state."""
+
+    complaint: Dict[str, Any]
+    routing_status: str
+    assigned_department_id: Optional[str] = None
+    assigned_officer_id: str
     message: str

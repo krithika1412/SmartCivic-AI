@@ -114,6 +114,7 @@ export function SubmitComplaintPage() {
   } | null>(null);
   const [selectedZoneId, setSelectedZoneId] = useState('');
   const [selectedWardId, setSelectedWardId] = useState('');
+  const [isManualWardSelection, setIsManualWardSelection] = useState(false);
   const [locationSearchQuery, setLocationSearchQuery] = useState('');
   const [locationResults, setLocationResults] = useState<LocationSearchResult[]>([]);
   const [isSearchingLocation, setIsSearchingLocation] = useState(false);
@@ -263,10 +264,13 @@ export function SubmitComplaintPage() {
     if (resolution.verified && resolution.wardId && resolution.zoneId) {
       setSelectedWardId(resolution.wardId);
       setSelectedZoneId(resolution.zoneId);
+      setIsManualWardSelection(false);
       setLocationHint(null);
     } else if (!resolution.verified) {
-      setSelectedWardId('');
-      setSelectedZoneId('');
+      if (!isManualWardSelection) {
+        setSelectedWardId('');
+        setSelectedZoneId('');
+      }
       setLocationHint(resolution.message);
     }
   };
@@ -1197,6 +1201,7 @@ export function SubmitComplaintPage() {
                   onChange={(e) => {
                     setSelectedZoneId(e.target.value);
                     setSelectedWardId('');
+                    setIsManualWardSelection(false);
                   }}
                   className="flex h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
                 >
@@ -1216,8 +1221,9 @@ export function SubmitComplaintPage() {
                   onChange={(e) => {
                     const nextWardId = e.target.value;
                     setSelectedWardId(nextWardId);
+                    setIsManualWardSelection(Boolean(nextWardId));
                     const w = wards.find((item) => item.id === nextWardId);
-                    if (w && !selectedZoneId) {
+                    if (w) {
                       setSelectedZoneId(w.zone_id);
                     }
                   }}

@@ -2,8 +2,9 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, status
 
+from app.api.routes.risk import require_authorized_staff
 from app.core.config import Settings, get_settings
-from app.core.security import sanitize_plain_text, validate_safe_id
+from app.core.security import sanitize_plain_text, validate_safe_id, verify_staff_complaint_scope
 from app.core.supabase_client import SupabaseBackendClient
 from app.ml.taxonomy import CIVIC_TAXONOMY, UNKNOWN_FALLBACK_CATEGORY, UNKNOWN_FALLBACK_SUBCATEGORY
 from app.risk.schemas import RiskAssessmentRequest
@@ -18,6 +19,8 @@ from app.schemas.complaint import (
     ProcessComplaintPayload,
     RoutingRequest,
     RoutingResponse,
+    StaffComplaintAssignRequest,
+    StaffComplaintAssignResponse,
     WardLookupRequest,
     WardLookupResponse,
 )
@@ -25,7 +28,7 @@ from app.schemas.duplicate import DuplicateCheckPayload
 from app.services.analysis_service import AIAnalysisService
 from app.services.duplicate_service import DuplicateDetectionService
 from app.services.risk_service import RiskAssessmentService
-from app.services.routing_service import ComplaintRoutingService
+from app.services.routing_service import CENTRAL_REVIEW_CODE, ComplaintRoutingService
 from app.services.ward_service import WardMappingService
 
 router = APIRouter(prefix="/api/v1", tags=["complaints-ai"])
@@ -304,16 +307,17 @@ async def process_submitted_complaint(
             )
             needs_location_verification = True
 
-    if not ward_code and ward_id:
+    if ward_id and (not ward_code or not zone_id):
         ward_rows = await client.select(
             "wards",
-            select_cols="ward_number,zones(zone_code)",
+            select_cols="ward_number,zone_id,zones(zone_code)",
             filters={"id": f"eq.{ward_id}"},
             limit=1,
         )
         if ward_rows:
-            ward_code = ward_rows[0].get("ward_number")
-            zone_code = (ward_rows[0].get("zones") or {}).get("zone_code")
+            ward_code = ward_code or ward_rows[0].get("ward_number")
+            zone_id = zone_id or ward_rows[0].get("zone_id")
+            zone_code = zone_code or (ward_rows[0].get("zones") or {}).get("zone_code")
 
     # 3. Hybrid Risk & Severity Assessment (combining text + image modalities when available)
     risk_service = RiskAssessmentService(settings)
@@ -683,4 +687,303 @@ async def corroborate_existing_complaint(
         complaint_number=target_number,
         status=str(target["status"]),
         message=f"Your supporting report has been attached to {target_number}.",
+    )
+
+
+@router.post("/complaints/{complaint_id}/assign", response_model=StaffComplaintAssignResponse)
+async def assign_complaint_officer(
+    complaint_id: str,
+    payload: StaffComplaintAssignRequest,
+    staff_ctx: tuple[str, str, SupabaseBackendClient] = Depends(require_authorized_staff),
+) -> StaffComplaintAssignResponse:
+    """
+    Authorized Department Head, Supervisor, or Admin officer assignment/reassignment:
+    - Enforces actor complaint scope and target officer activity, role, department hierarchy, and ward/zone scope.
+    - Preserves operational sub-departments (e.g. DEPT-ROADS) when assigning an officer in parent DEPT-PWD.
+    - Synchronizes complaints.routing_status = 'assigned' and records an authoritative routing_history entry.
+    """
+    staff_user_id, staff_role, client = staff_ctx
+    if staff_role not in {"department_head", "supervisor", "admin"}:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only authorized Department Heads, Supervisors, or Administrators may assign officers.",
+        )
+
+    validate_safe_id(complaint_id, "complaint_id")
+    target_officer_id = validate_safe_id(payload.officer_id, "officer_id")
+    pending_reassign_id = (
+        validate_safe_id(payload.pending_reassignment_id, "pending_reassignment_id")
+        if payload.pending_reassignment_id
+        else None
+    )
+
+    cleaned_reason = sanitize_plain_text(payload.reason) or ""
+    if len(cleaned_reason) < 5:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Provide an assignment reason (minimum 5 characters).",
+        )
+
+    comp_rows = await client.select(
+        "complaints",
+        select_cols="*",
+        filters={"id": f"eq.{complaint_id}"},
+        limit=1,
+    )
+    if not comp_rows:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Complaint not found.")
+    comp = comp_rows[0]
+
+    await verify_staff_complaint_scope(
+        client=client,
+        staff_user_id=staff_user_id,
+        role=staff_role,
+        complaint=comp,
+    )
+
+    if staff_role == "department_head" and not comp.get("assigned_department_id"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Complaint has no assigned department within your scope.",
+        )
+
+    if staff_role == "supervisor" and not comp.get("zone_id"):
+        escalations = await client.select(
+            "complaint_escalations",
+            select_cols="id",
+            filters={"complaint_id": f"eq.{complaint_id}", "escalated_to": f"eq.{staff_user_id}"},
+            limit=1,
+        )
+        if not escalations:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Supervisor cannot assign officers to unzoned complaints without zone verification.",
+            )
+
+    target_rows = await client.select(
+        "officers",
+        select_cols="id,user_id,department_id,ward_id,zone_id,designation,is_active",
+        filters={"id": f"eq.{target_officer_id}"},
+        limit=1,
+    )
+    if not target_rows or target_rows[0].get("is_active") is not True or not target_rows[0].get("department_id"):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Selected officer must be active and mapped to a department.",
+        )
+    target_off = target_rows[0]
+
+    target_users = await client.select(
+        "users",
+        select_cols="id,full_name,role",
+        filters={"id": f"eq.{target_off['user_id']}"},
+        limit=1,
+    )
+    if not target_users or target_users[0].get("role") != "officer":
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Target account must hold the active field officer role.",
+        )
+    target_name = str(target_users[0].get("full_name") or target_off.get("designation") or "Officer")
+
+    all_depts = await client.select(
+        "departments",
+        select_cols="id,department_code,department_name,main_department_id,is_active",
+    )
+    dept_by_id = {str(d["id"]): d for d in all_depts}
+
+    def _dept_in_scope(child_id: Optional[str], scope_id: Optional[str]) -> bool:
+        if not child_id or not scope_id:
+            return False
+        if child_id == scope_id:
+            return True
+        child = dept_by_id.get(str(child_id))
+        return bool(child and child.get("main_department_id") == scope_id)
+
+    target_dept_id = str(target_off["department_id"])
+    comp_dept_id = str(comp["assigned_department_id"]) if comp.get("assigned_department_id") else None
+
+    if staff_role == "department_head":
+        actor_offs = await client.select(
+            "officers",
+            select_cols="id,department_id,is_active",
+            filters={"user_id": f"eq.{staff_user_id}", "is_active": "eq.true"},
+            limit=1,
+        )
+        actor_dept_id = str(actor_offs[0]["department_id"]) if actor_offs and actor_offs[0].get("department_id") else None
+        if not _dept_in_scope(target_dept_id, actor_dept_id):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Department head cannot assign complaints to officers outside their department hierarchy.",
+            )
+
+    if staff_role == "supervisor":
+        if not comp.get("zone_id") or target_off.get("zone_id") != comp.get("zone_id"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Target officer zone does not match complaint zone scope.",
+            )
+        if target_off.get("ward_id") and comp.get("ward_id") and target_off.get("ward_id") != comp.get("ward_id"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Target officer ward does not match complaint ward scope.",
+            )
+
+        sup_assignments = await client.select(
+            "supervisor_assignments",
+            select_cols="zone_id,ward_id,department_id,is_active",
+            filters={"user_id": f"eq.{staff_user_id}"},
+        )
+        active_sas = [sa for sa in sup_assignments if sa.get("is_active") is True]
+        if active_sas:
+            officer_in_sup_scope = any(
+                sa.get("zone_id") == target_off.get("zone_id")
+                and (sa.get("ward_id") is None or sa.get("ward_id") == target_off.get("ward_id"))
+                and (sa.get("department_id") is None or _dept_in_scope(target_dept_id, sa.get("department_id")))
+                for sa in active_sas
+            )
+        else:
+            sup_offs = await client.select(
+                "officers",
+                select_cols="zone_id,ward_id,department_id,is_active",
+                filters={"user_id": f"eq.{staff_user_id}", "is_active": "eq.true"},
+            )
+            officer_in_sup_scope = any(
+                so.get("zone_id") == target_off.get("zone_id")
+                and (so.get("ward_id") is None or so.get("ward_id") == target_off.get("ward_id"))
+                and (so.get("department_id") is None or _dept_in_scope(target_dept_id, so.get("department_id")))
+                for so in sup_offs
+            )
+        if not officer_in_sup_scope:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Target officer lies outside your authorized supervisor zone/ward/department scope.",
+            )
+
+    comp_dept_obj = dept_by_id.get(comp_dept_id) if comp_dept_id else None
+    is_central_review_comp = bool(comp_dept_obj and comp_dept_obj.get("department_code") == CENTRAL_REVIEW_CODE)
+    if staff_role in {"department_head", "supervisor"} and comp_dept_id and not is_central_review_comp:
+        if not (_dept_in_scope(comp_dept_id, target_dept_id) or _dept_in_scope(target_dept_id, comp_dept_id)):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Target officer department does not belong to the complaint's department hierarchy.",
+            )
+
+    preserve_sub_dept = bool(
+        comp_dept_id
+        and comp_dept_obj
+        and comp_dept_obj.get("is_active", True)
+        and not is_central_review_comp
+        and comp_dept_obj.get("main_department_id") == target_dept_id
+    )
+    next_assigned_department_id = comp_dept_id if preserve_sub_dept else target_dept_id
+
+    current_status = str(comp.get("status") or "submitted")
+    next_status = "assigned" if current_status in {"submitted", "triaged"} else current_status
+    now_iso = datetime.now(timezone.utc).isoformat()
+    actor_label = {
+        "department_head": "Department Head",
+        "supervisor": "Zone Supervisor",
+        "admin": "System Administrator",
+    }[staff_role]
+    designation = str(target_off.get("designation") or "Officer")
+    explanation = f"Manually assigned to {target_name} ({designation}) by {actor_label}: {cleaned_reason}"
+
+    updated_rows = await client.update_rows(
+        "complaints",
+        {
+            "assigned_officer_id": target_officer_id,
+            "assigned_department_id": next_assigned_department_id,
+            "status": next_status,
+            "routing_status": "assigned",
+            "routing_explanation": explanation,
+            "assigned_at": comp.get("assigned_at") or now_iso,
+            "reassignment_requested": False,
+            "reassignment_reason": None,
+        },
+        filters={"id": f"eq.{complaint_id}"},
+    )
+    updated_complaint = updated_rows[0] if updated_rows else {
+        **comp,
+        "assigned_officer_id": target_officer_id,
+        "assigned_department_id": next_assigned_department_id,
+        "status": next_status,
+        "routing_status": "assigned",
+        "routing_explanation": explanation,
+    }
+
+    if pending_reassign_id:
+        await client.update_rows(
+            "complaint_reassignments",
+            {"status": "approved", "reviewed_by": staff_user_id},
+            filters={"id": f"eq.{pending_reassign_id}"},
+        )
+    elif comp.get("reassignment_requested"):
+        await client.update_rows(
+            "complaint_reassignments",
+            {"status": "approved", "reviewed_by": staff_user_id},
+            filters={"complaint_id": f"eq.{complaint_id}", "status": "eq.pending"},
+        )
+
+    await client.insert_row(
+        "routing_history",
+        {
+            "complaint_id": complaint_id,
+            "category": str(comp.get("category") or "Other civic issues"),
+            "subcategory": comp.get("subcategory"),
+            "ward_id": comp.get("ward_id"),
+            "zone_id": comp.get("zone_id"),
+            "department_id": next_assigned_department_id,
+            "officer_id": target_officer_id,
+            "fallback_officer_id": None,
+            "routing_status": "assigned",
+            "routing_priority": None,
+            "used_fallback": False,
+            "escalated": bool(comp.get("is_priority")),
+            "explanation": explanation,
+        },
+    )
+
+    await client.insert_row(
+        "complaint_history",
+        {
+            "complaint_id": complaint_id,
+            "changed_by": staff_user_id,
+            "old_status": current_status,
+            "new_status": next_status,
+            "remarks": f"Assigned/Reassigned to {target_name} ({designation}): {cleaned_reason}",
+        },
+    )
+
+    await client.insert_row(
+        "notifications",
+        {
+            "user_id": target_off["user_id"],
+            "complaint_id": complaint_id,
+            "title": f"Ticket Assigned: {comp.get('complaint_number')}",
+            "message": f"{comp.get('title')} — {cleaned_reason}",
+            "notification_type": "assignment",
+            "target_role": "officer",
+            "is_read": False,
+        },
+    )
+    await client.insert_row(
+        "notifications",
+        {
+            "user_id": comp["citizen_id"],
+            "complaint_id": complaint_id,
+            "title": f"Officer Assigned for {comp.get('complaint_number')}",
+            "message": f"Your complaint has been assigned to {target_name} ({designation}).",
+            "notification_type": "assignment",
+            "target_role": "citizen",
+            "is_read": False,
+        },
+    )
+
+    return StaffComplaintAssignResponse(
+        complaint=updated_complaint,
+        routing_status="assigned",
+        assigned_department_id=next_assigned_department_id,
+        assigned_officer_id=target_officer_id,
+        message=f"Assigned {comp.get('complaint_number')} to {target_name}.",
     )

@@ -164,6 +164,7 @@ export function SupervisorEscalationsPage() {
       actorUserId: supervisorUserId,
       pendingReassignmentId,
       reason: 'Reassigned by Zone Supervisor under escalation/workflow authority.',
+      accessToken,
     });
     setBusyId(null);
 

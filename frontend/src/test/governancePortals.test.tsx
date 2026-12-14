@@ -319,6 +319,7 @@ describe('Department Head Portal', () => {
         expect.objectContaining({
           actorUserId: 'head-user-1',
           targetOfficer: expect.objectContaining({ id: 'off-1' }),
+          accessToken: 'tok-staff',
         }),
       );
     });
@@ -399,6 +400,7 @@ describe('Supervisor Portal', () => {
         expect.objectContaining({
           actorUserId: 'sup-user-1',
           targetOfficer: expect.objectContaining({ id: 'off-1' }),
+          accessToken: 'tok-staff',
         }),
       );
     });

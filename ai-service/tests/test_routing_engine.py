@@ -259,6 +259,143 @@ class RoutingEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("u-off-a", notified_ids)
         self.assertNotIn("u-off-zone", notified_ids)
 
+    async def test_unverified_location_blocks_arbitrary_zone_officers_and_allows_unzoned_or_explicit_fallback(self) -> None:
+        # 1) Unverified location (ward_id=None, zone_id=None) with only zone-bound officers & dept head
+        #    must stay at department_assigned with officer_id=None under default zone_least_loaded
+        client_zoned_only = make_mock_client(
+            {
+                "sla_rules": [{"category": "Roads & Traffic", "severity": "Medium", "resolution_hours": 72}],
+                "departments": BASE_DEPARTMENTS,
+                "complaint_categories": [
+                    {"category_name": "Roads & Traffic", "default_department_id": "dept-roads", "active": True}
+                ],
+                "department_ward_mapping": [],
+                "officers": [
+                    {"id": "off-krithika", "user_id": "u-off-a", "department_id": "dept-pwd", "ward_id": "ward-1", "zone_id": "zone-1", "designation": "Junior Engineer", "availability_status": "available", "escalation_supervisor_id": None, "is_active": True},
+                    {"id": "off-head", "user_id": "u-head", "department_id": "dept-pwd", "ward_id": None, "zone_id": "zone-1", "designation": "Chief Engineer", "availability_status": "available", "escalation_supervisor_id": None, "is_active": True},
+                ],
+                "users": BASE_USERS,
+                "complaints": [],
+                "routing_fallback_rules": [
+                    {"id": "rule-global", "department_id": None, "zone_id": None, "ward_id": None, "fallback_strategy": "zone_least_loaded", "is_active": True}
+                ],
+            }
+        )
+        service = ComplaintRoutingService()
+        res_unassigned = await service.route_and_notify(
+            client=client_zoned_only,
+            complaint_id="cmp-unzoned-1",
+            complaint_number="SC-2026-09001",
+            category="Roads and potholes",
+            subcategory="Asphalt crack or cave-in",
+            severity="Medium",
+            ward_id=None,
+            ward_code=None,
+            zone_id=None,
+        )
+        self.assertEqual(res_unassigned.routing_status, "department_assigned")
+        self.assertEqual(res_unassigned.department_id, "dept-roads")
+        self.assertIsNone(res_unassigned.officer_id)
+
+        # 2) Explicit city-wide / unzoned officer (zone_id=None) is allowed under zone_least_loaded
+        client_citywide = make_mock_client(
+            {
+                "sla_rules": [],
+                "departments": BASE_DEPARTMENTS,
+                "complaint_categories": [
+                    {"category_name": "Roads & Traffic", "default_department_id": "dept-roads", "active": True}
+                ],
+                "department_ward_mapping": [],
+                "officers": [
+                    {"id": "off-krithika", "user_id": "u-off-a", "department_id": "dept-pwd", "ward_id": "ward-1", "zone_id": "zone-1", "designation": "Junior Engineer", "availability_status": "available", "escalation_supervisor_id": None, "is_active": True},
+                    {"id": "off-citywide", "user_id": "u-off-b", "department_id": "dept-roads", "ward_id": None, "zone_id": None, "designation": "Citywide Crew", "availability_status": "available", "escalation_supervisor_id": None, "is_active": True},
+                ],
+                "users": BASE_USERS,
+                "complaints": [],
+                "routing_fallback_rules": [
+                    {"id": "rule-global", "department_id": None, "zone_id": None, "ward_id": None, "fallback_strategy": "zone_least_loaded", "is_active": True}
+                ],
+            }
+        )
+        res_citywide = await service.route_and_notify(
+            client=client_citywide,
+            complaint_id="cmp-unzoned-2",
+            complaint_number="SC-2026-09002",
+            category="Roads and potholes",
+            subcategory="Deep pothole",
+            severity="Medium",
+            ward_id=None,
+            ward_code=None,
+            zone_id=None,
+        )
+        self.assertEqual(res_citywide.routing_status, "fallback_assigned")
+        self.assertEqual(res_citywide.officer_id, "off-citywide")
+
+        # 3) Explicit department_head and designated_officer fallback rules remain preserved
+        client_dept_head_rule = make_mock_client(
+            {
+                "sla_rules": [],
+                "departments": BASE_DEPARTMENTS,
+                "complaint_categories": [
+                    {"category_name": "Roads & Traffic", "default_department_id": "dept-roads", "active": True}
+                ],
+                "department_ward_mapping": [],
+                "officers": [
+                    {"id": "off-head", "user_id": "u-head", "department_id": "dept-pwd", "ward_id": None, "zone_id": "zone-1", "designation": "Chief Engineer", "availability_status": "available", "escalation_supervisor_id": None, "is_active": True},
+                ],
+                "users": BASE_USERS,
+                "complaints": [],
+                "routing_fallback_rules": [
+                    {"id": "rule-head", "department_id": "dept-roads", "zone_id": None, "ward_id": None, "fallback_strategy": "department_head", "is_active": True}
+                ],
+            }
+        )
+        res_head = await service.route_and_notify(
+            client=client_dept_head_rule,
+            complaint_id="cmp-unzoned-3",
+            complaint_number="SC-2026-09003",
+            category="Roads and potholes",
+            subcategory=None,
+            severity="Medium",
+            ward_id=None,
+            ward_code=None,
+            zone_id=None,
+        )
+        self.assertEqual(res_head.routing_status, "fallback_assigned")
+        self.assertEqual(res_head.officer_id, "off-head")
+
+        client_designated = make_mock_client(
+            {
+                "sla_rules": [],
+                "departments": BASE_DEPARTMENTS,
+                "complaint_categories": [
+                    {"category_name": "Roads & Traffic", "default_department_id": "dept-roads", "active": True}
+                ],
+                "department_ward_mapping": [],
+                "officers": [
+                    {"id": "off-zone", "user_id": "u-off-zone", "department_id": "dept-roads", "ward_id": None, "zone_id": "zone-1", "designation": "Triage Officer", "availability_status": "available", "escalation_supervisor_id": None, "is_active": True},
+                ],
+                "users": BASE_USERS,
+                "complaints": [],
+                "routing_fallback_rules": [
+                    {"id": "rule-desig", "department_id": "dept-roads", "zone_id": None, "ward_id": None, "fallback_officer_id": "off-zone", "fallback_strategy": "designated_officer", "is_active": True}
+                ],
+            }
+        )
+        res_desig = await service.route_and_notify(
+            client=client_designated,
+            complaint_id="cmp-unzoned-4",
+            complaint_number="SC-2026-09004",
+            category="Roads and potholes",
+            subcategory=None,
+            severity="Medium",
+            ward_id=None,
+            ward_code=None,
+            zone_id=None,
+        )
+        self.assertEqual(res_desig.routing_status, "fallback_assigned")
+        self.assertEqual(res_desig.officer_id, "off-zone")
+
 
 if __name__ == "__main__":
     unittest.main()

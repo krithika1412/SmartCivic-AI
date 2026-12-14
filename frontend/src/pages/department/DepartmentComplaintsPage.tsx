@@ -39,9 +39,10 @@ const ALL_STATUSES: ComplaintStatus[] = [
 type PresetView = 'all' | 'pending' | 'high_priority' | 'overdue' | 'review_work' | 'reassignments';
 
 export function DepartmentComplaintsPage() {
-  const { profile } = useAuth();
+  const { session, profile } = useAuth();
   const departmentId = profile?.officer?.department_id;
   const actorUserId = profile?.id ?? '';
+  const accessToken = session?.access_token ?? '';
 
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [searchQuery, setSearchQuery] = useState('');
@@ -140,6 +141,7 @@ export function DepartmentComplaintsPage() {
       reason: complaint.reassignment_requested
         ? 'Approved reassignment and allocated department officer.'
         : 'Assigned by Department Head.',
+      accessToken,
     });
     setAssigningId(null);
 

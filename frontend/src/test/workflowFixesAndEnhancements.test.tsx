@@ -814,4 +814,177 @@ describe('Complaint workflow bug fixes & enhancements', () => {
     expect(screen.queryByText(/Your grievance has been recorded in SmartCivic AI/i)).toBeNull();
     expect(screen.queryByText('Complaint Submitted Successfully')).toBeNull();
   });
+
+  it('synchronizes selectedZoneId on manual ward selection and preserves manual ward when map pin adjusts to unverified coords', async () => {
+    vi.spyOn(complaintService, 'listCategories').mockResolvedValue({ data: [], error: null });
+    vi.spyOn(wardService, 'listZones').mockResolvedValue({
+      data: [
+        { id: 'z-1', zone_name: 'Central Civic Zone', zone_code: 'ZN-CENTRAL' },
+        { id: 'z-2', zone_name: 'North Municipal Zone', zone_code: 'ZN-NORTH' },
+      ],
+      error: null,
+    });
+    vi.spyOn(wardService, 'listWards').mockResolvedValue({
+      data: [
+        {
+          id: 'w-1',
+          ward_number: 'W-01',
+          ward_name: 'Civic Center Ward',
+          zone_id: 'z-1',
+          is_active: true,
+        },
+        {
+          id: 'w-3',
+          ward_number: 'W-03',
+          ward_name: 'North Ridge Ward',
+          zone_id: 'z-2',
+          is_active: true,
+        },
+      ],
+      error: null,
+    });
+    vi.spyOn(locationService, 'reverseGeocode').mockResolvedValue({
+      address: 'Cross Cut Road',
+      city: 'Coimbatore',
+    });
+    vi.spyOn(locationService, 'resolveWardAndZone')
+      .mockResolvedValueOnce({
+        verified: false,
+        wardId: null,
+        wardCode: null,
+        wardName: null,
+        zoneId: null,
+        zoneCode: null,
+        zoneName: null,
+        confidence: 0,
+        requiresStaffVerification: true,
+        status: 'unverified_outside_boundaries',
+        message: 'Outside municipal polygons.',
+      })
+      .mockResolvedValueOnce({
+        verified: true,
+        wardId: 'w-1',
+        wardCode: 'W-01',
+        wardName: 'Civic Center Ward',
+        zoneId: 'z-1',
+        zoneCode: 'ZN-CENTRAL',
+        zoneName: 'Central Civic Zone',
+        confidence: 1,
+        requiresStaffVerification: false,
+        status: 'verified',
+        message: 'Verified inside W-01.',
+      });
+    vi.spyOn(duplicateService, 'checkDuplicates').mockResolvedValue({
+      data: {
+        status: 'clear',
+        has_potential_duplicates: false,
+        potential_duplicates: [],
+        candidates: [],
+        similarity_threshold: 0.72,
+        suggestion_threshold: 0.5,
+        max_distance_meters: 250,
+        message: 'Clear',
+      },
+      error: null,
+    });
+    const createSpy = vi.spyOn(complaintService, 'createComplaint').mockResolvedValue({
+      data: {
+        id: 'cmp-manual-w3',
+        complaint_number: 'SC-2026-7777',
+        citizen_id: 'cit-1',
+        title: 'Broken curb near junction',
+        description: 'Deep asphalt crack and sunken curb corner.',
+        category: 'Pending AI',
+        severity: 'Medium',
+        status: 'submitted',
+        risk_score: 0,
+        ward_id: 'w-3',
+        zone_id: 'z-2',
+        created_at: '2026-12-14T10:00:00Z',
+        updated_at: '2026-12-14T10:00:00Z',
+      },
+      error: null,
+    });
+    vi.spyOn(complaintService, 'processComplaintPipeline').mockResolvedValue({
+      data: {
+        complaint_id: 'cmp-manual-w3',
+        complaint_number: 'SC-2026-7777',
+        status: 'triaged',
+        category: 'Roads and potholes',
+        severity: 'Medium',
+        ai_confidence: 0.9,
+        needs_human_review: false,
+        ward_code: 'W-03',
+        zone_code: 'ZN-NORTH',
+        assigned_department_code: 'DEPT-ROADS',
+        assigned_department_name: 'Roads & Pothole Maintenance',
+        due_at: null,
+        message: 'Triage completed.',
+      },
+      error: null,
+    });
+
+    render(
+      <AuthContext.Provider value={makeAuth('citizen')}>
+        <MemoryRouter>
+          <SubmitComplaintPage />
+        </MemoryRouter>
+      </AuthContext.Provider>,
+    );
+
+    fireEvent.change(screen.getByLabelText('Complaint Title'), {
+      target: { value: 'Broken curb near junction' },
+    });
+    fireEvent.change(screen.getByLabelText('Detailed Description'), {
+      target: { value: 'Deep asphalt crack and sunken curb corner.' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Continue to Location/i }));
+
+    const zoneSelect = (await screen.findByLabelText('Zone (Manual Selection)')) as HTMLSelectElement;
+    const wardSelect = screen.getByLabelText('Ward (Manual Selection)') as HTMLSelectElement;
+    await screen.findByRole('option', { name: /W-03 — North Ridge Ward/i });
+
+    // Pick W-01 -> selectedZoneId syncs to z-1; clear Zone -> pick W-03 -> selectedZoneId updates to z-2
+    fireEvent.change(wardSelect, { target: { value: 'w-1' } });
+    expect(wardSelect.value).toBe('w-1');
+    expect(zoneSelect.value).toBe('z-1');
+
+    fireEvent.change(zoneSelect, { target: { value: '' } });
+    fireEvent.change(wardSelect, { target: { value: 'w-3' } });
+    expect(wardSelect.value).toBe('w-3');
+    expect(zoneSelect.value).toBe('z-2');
+
+    // Adjust map pin to outside-boundary coords -> manual ward & zone must be preserved
+    fireEvent.click(screen.getByRole('button', { name: /Select Map Point/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/Outside municipal polygons/i)).toBeInTheDocument();
+    });
+    expect(wardSelect.value).toBe('w-3');
+    expect(zoneSelect.value).toBe('z-2');
+
+    // Adjusting map pin into a different genuinely verified ward updates ward & zone
+    fireEvent.click(screen.getByRole('button', { name: /Select Map Point/i }));
+    await waitFor(() => {
+      expect(wardSelect.value).toBe('w-1');
+      expect(zoneSelect.value).toBe('z-1');
+    });
+
+    // Switch back to W-03 manually and verify zone_id z-2 is persisted on submit
+    fireEvent.change(zoneSelect, { target: { value: '' } });
+    fireEvent.change(wardSelect, { target: { value: 'w-3' } });
+    expect(zoneSelect.value).toBe('z-2');
+
+    fireEvent.click(screen.getByRole('button', { name: /Review Complaint/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /Submit Complaint/i }));
+
+    await waitFor(() => {
+      expect(createSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          ward_id: 'w-3',
+          zone_id: 'z-2',
+        }),
+      );
+    });
+    expect(await screen.findByRole('button', { name: /Track This Complaint/i })).toBeInTheDocument();
+  });
 });

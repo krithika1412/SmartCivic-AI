@@ -209,8 +209,9 @@ export const governanceService = {
   },
 
   /**
-   * Assigns or reassigns a complaint to a target officer within authorized RLS scope.
-   * Database trigger `trg_complaints_enforce_staff_scope` validates department/zone scope server-side.
+   * Assigns or reassigns a complaint via the authenticated FastAPI endpoint so
+   * officer scope, department hierarchy preservation, routing_status = 'assigned',
+   * and routing_history audit entries stay consistent under RLS.
    */
   async assignOrReassignComplaint(params: {
     complaint: Complaint;
@@ -218,10 +219,8 @@ export const governanceService = {
     actorUserId: string;
     reason: string;
     pendingReassignmentId?: string;
+    accessToken?: string;
   }): Promise<ServiceResult<Complaint>> {
-    if (!supabase) {
-      return { data: null, error: 'Supabase is not configured.', isUnconfigured: true };
-    }
     if (!params.targetOfficer.is_active) {
       return { data: null, error: 'Selected officer account is inactive.' };
     }
@@ -235,71 +234,46 @@ export const governanceService = {
       return { data: null, error: 'Provide an assignment note (minimum 5 characters).' };
     }
 
-    const nextStatus: ComplaintStatus =
-      params.complaint.status === 'submitted' || params.complaint.status === 'triaged'
-        ? 'assigned'
-        : params.complaint.status;
-
-    const { data: updated, error: updErr } = await supabase
-      .from('complaints')
-      .update({
-        assigned_officer_id: params.targetOfficer.id,
-        assigned_department_id: params.targetOfficer.department_id,
-        status: nextStatus,
-        reassignment_requested: false,
-        reassignment_reason: null,
-      })
-      .eq('id', params.complaint.id)
-      .select('*')
-      .single();
-
-    if (updErr) {
-      return { data: null, error: updErr.message };
+    let token = params.accessToken;
+    if (!token && supabase) {
+      try {
+        const { data: sessionData } = await supabase.auth.getSession();
+        token = sessionData.session?.access_token;
+      } catch {
+        // Ignore session lookup failures and enforce missing token check below
+      }
     }
 
-    if (params.pendingReassignmentId) {
-      await supabase
-        .from('complaint_reassignments')
-        .update({ status: 'approved', reviewed_by: params.actorUserId })
-        .eq('id', params.pendingReassignmentId);
-    } else if (params.complaint.reassignment_requested) {
-      await supabase
-        .from('complaint_reassignments')
-        .update({ status: 'approved', reviewed_by: params.actorUserId })
-        .eq('complaint_id', params.complaint.id)
-        .eq('status', 'pending');
+    if (!token) {
+      return {
+        data: null,
+        error: 'An active authenticated session is required to assign or reassign complaints.',
+      };
     }
 
-    await supabase.from('complaint_history').insert({
-      complaint_id: params.complaint.id,
-      changed_by: params.actorUserId,
-      old_status: params.complaint.status,
-      new_status: nextStatus,
-      remarks: `Assigned/Reassigned to ${params.targetOfficer.full_name} (${params.targetOfficer.designation}): ${params.reason.trim()}`,
-    });
-
-    await insertRoleNotifications([
-      {
-        user_id: params.targetOfficer.user_id,
-        complaint_id: params.complaint.id,
-        title: `Ticket Assigned: ${params.complaint.complaint_number}`,
-        message: `${params.complaint.title} — ${params.reason.trim()}`,
-        notification_type: 'assignment',
-        target_role: 'officer',
-        is_read: false,
-      },
-      {
-        user_id: params.complaint.citizen_id,
-        complaint_id: params.complaint.id,
-        title: `Officer Assigned for ${params.complaint.complaint_number}`,
-        message: `Your complaint has been assigned to ${params.targetOfficer.full_name} (${params.targetOfficer.designation}).`,
-        notification_type: 'assignment',
-        target_role: 'citizen',
-        is_read: false,
-      },
-    ]);
-
-    return { data: updated as Complaint, error: null };
+    try {
+      const resp = await fetchAiService<{ complaint: Complaint }>(
+        `/api/v1/complaints/${params.complaint.id}/assign`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            officer_id: params.targetOfficer.id,
+            reason: params.reason.trim(),
+            pending_reassignment_id: params.pendingReassignmentId ?? null,
+          }),
+        },
+      );
+      return { data: resp.complaint, error: null };
+    } catch (err) {
+      return {
+        data: null,
+        error:
+          err instanceof Error ? err.message : 'Failed to assign or reassign complaint.',
+      };
+    }
   },
 
   /**

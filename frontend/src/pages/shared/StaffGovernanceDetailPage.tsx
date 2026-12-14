@@ -184,6 +184,7 @@ export function StaffGovernanceDetailPage() {
       reason:
         assignReason.trim() ||
         `Assigned by ${role === 'supervisor' ? 'Zone Supervisor' : 'Department Head'}.`,
+      accessToken,
     });
     setIsAssigning(false);
 

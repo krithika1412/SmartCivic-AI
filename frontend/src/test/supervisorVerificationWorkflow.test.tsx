@@ -7,7 +7,8 @@ import { RoleGuard } from '@/components/guards/RoleGuard';
 import { ComplaintDetailPage } from '@/pages/citizen/ComplaintDetailPage';
 import { OfficerComplaintDetailPage } from '@/pages/officer/OfficerComplaintDetailPage';
 import { SupervisorVerificationQueuePage } from '@/pages/supervisor/SupervisorVerificationQueuePage';
-import type { Complaint, UserProfile } from '@/types';
+import { notificationService } from '@/services/notificationService';
+import type { Complaint, NotificationItem, UserProfile } from '@/types';
 
 vi.mock('@/components/maps/CivicLocationMap', () => ({
   CivicLocationMap: () => <div data-testid="mock-map" />,
@@ -205,6 +206,7 @@ beforeEach(() => {
     data: { ...awaitingComplaint, status: 'awaiting_verification' },
     error: null,
   });
+  vi.spyOn(notificationService, 'subscribeToUserNotifications').mockReturnValue(() => undefined);
 });
 
 afterEach(() => {
@@ -498,28 +500,70 @@ describe('Phase 2 & 3 — Supervisor Verification & Routing Audit Workflow', () 
     expect(screen.getByRole('button', { name: /Reject & Reopen/i })).toBeDisabled();
   });
 
-  it('displays Supervisor Verified and Verification Rejected status, remarks, and timestamp to citizens', async () => {
-    mockGetComplaintDetail.mockResolvedValueOnce({
-      data: {
-        complaint: {
-          ...awaitingComplaint,
-          status: 'resolved',
-          supervisor_verification_status: 'approved',
-          supervisor_verified_by: 'sup-central-1',
-          supervisor_verified_at: '2026-12-11T14:30:00Z',
-          supervisor_verification_remarks: 'Pressure test passed; valve chamber sealed neatly.',
-          resolved_at: '2026-12-11T14:30:00Z',
+  it('displays Verified & Completed and Reopened – Verification Rejected status, remarks, proof, and refreshes immediately via Realtime notification', async () => {
+    const notifRef: { listener: ((n: NotificationItem) => void) | null } = { listener: null };
+    const subSpy = vi
+      .spyOn(notificationService, 'subscribeToUserNotifications')
+      .mockImplementation((_uid, cb) => {
+        notifRef.listener = cb;
+        return () => undefined;
+      });
+
+    mockGetComplaintDetail
+      .mockResolvedValueOnce({
+        data: {
+          complaint: awaitingComplaint,
+          department: null,
+          ward: null,
+          zone: null,
+          history: [],
+          media: [
+            {
+              id: 'rp-live-1',
+              complaint_id: 'cmp-await-1',
+              file_path: 'off/proof.jpg',
+              media_type: 'image',
+              media_purpose: 'officer_resolution',
+              uploaded_at: '2026-12-11T10:00:00Z',
+              signedUrl: 'https://example.com/proof.jpg',
+            },
+          ],
+          reports: [],
+          feedback: [],
         },
-        department: null,
-        ward: null,
-        zone: null,
-        history: [],
-        media: [],
-        reports: [],
-        feedback: [],
-      },
-      error: null,
-    });
+        error: null,
+      })
+      .mockResolvedValueOnce({
+        data: {
+          complaint: {
+            ...awaitingComplaint,
+            status: 'closed',
+            supervisor_verification_status: 'approved',
+            supervisor_verified_by: 'sup-central-1',
+            supervisor_verified_at: '2026-12-11T14:30:00Z',
+            supervisor_verification_remarks: 'Pressure test passed; valve chamber sealed neatly.',
+            resolved_at: '2026-12-11T14:30:00Z',
+          },
+          department: null,
+          ward: null,
+          zone: null,
+          history: [],
+          media: [
+            {
+              id: 'rp-live-1',
+              complaint_id: 'cmp-await-1',
+              file_path: 'off/proof.jpg',
+              media_type: 'image',
+              media_purpose: 'officer_resolution',
+              uploaded_at: '2026-12-11T10:00:00Z',
+              signedUrl: 'https://example.com/proof.jpg',
+            },
+          ],
+          reports: [],
+          feedback: [],
+        },
+        error: null,
+      });
 
     render(
       <MemoryRouter initialEntries={['/citizen/complaints/cmp-await-1']}>
@@ -531,17 +575,42 @@ describe('Phase 2 & 3 — Supervisor Verification & Routing Audit Workflow', () 
       </MemoryRouter>,
     );
 
+    expect(
+      await screen.findByRole('heading', { name: 'Pending Supervisor Verification' }),
+    ).toBeInTheDocument();
+
+    // Simulate supervisor approval notification arriving -> detail page updates immediately
+    notifRef.listener?.({
+      id: 'notif-sup-ok',
+      user_id: 'cit-1',
+      complaint_id: 'cmp-await-1',
+      title: 'Complaint Verified & Completed: SC-2026-8810',
+      message: 'Verified and completed.',
+      notification_type: 'resolution',
+      target_role: 'citizen',
+      is_read: false,
+      created_at: '2026-12-11T14:30:00Z',
+    });
+
     const verifiedCard = await screen.findByTestId('citizen-supervisor-verification');
-    expect(verifiedCard).toHaveTextContent('Supervisor Verified');
+    await waitFor(() => {
+      expect(verifiedCard).toHaveTextContent('Verified & Completed');
+    });
+    expect(screen.getAllByText('Verified & Completed').length).toBeGreaterThanOrEqual(2);
     expect(verifiedCard).toHaveTextContent(
       'Pressure test passed; valve chamber sealed neatly.',
     );
-    expect(verifiedCard).toHaveTextContent(/Reviewed at/i);
+    expect(verifiedCard).toHaveTextContent(/Verified at/i);
+    expect(screen.getByAltText('Officer resolution proof')).toHaveAttribute(
+      'src',
+      'https://example.com/proof.jpg',
+    );
     expect(
       screen.getByRole('button', { name: /Submit Verification & Rating/i }),
     ).toBeInTheDocument();
 
     cleanup();
+    subSpy.mockRestore();
 
     mockGetComplaintDetail.mockResolvedValueOnce({
       data: {
@@ -575,8 +644,10 @@ describe('Phase 2 & 3 — Supervisor Verification & Routing Audit Workflow', () 
     );
 
     const rejectedCard = await screen.findByTestId('citizen-supervisor-verification');
-    expect(rejectedCard).toHaveTextContent('Verification Rejected');
+    expect(rejectedCard).toHaveTextContent('Reopened – Verification Rejected');
     expect(rejectedCard).toHaveTextContent('Minor leak persists around flange bolt.');
     expect(rejectedCard).toHaveTextContent(/Reviewed at/i);
+    expect(rejectedCard).toHaveTextContent(/not marked completed/i);
+    expect(screen.queryByRole('button', { name: /Submit Verification & Rating/i })).not.toBeInTheDocument();
   });
 });

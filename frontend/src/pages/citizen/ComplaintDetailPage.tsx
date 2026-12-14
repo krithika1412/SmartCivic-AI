@@ -33,6 +33,7 @@ import { validateImageUpload } from '@/lib/fileValidation';
 import { supabase } from '@/lib/supabase';
 import { formatDateTime } from '@/lib/utils';
 import { complaintService } from '@/services/complaintService';
+import { notificationService } from '@/services/notificationService';
 import type { Complaint, ComplaintHistory, VerificationOutcome } from '@/types';
 
 let detailChannelSeq = 0;
@@ -238,6 +239,39 @@ export function ComplaintDetailPage() {
     };
   }, [id, refetch]);
 
+  // Immediate refresh when a verification/status notification arrives or tab regains visibility
+  useEffect(() => {
+    const userId = profile?.id;
+    const unsubNotif =
+      userId && id && typeof notificationService.subscribeToUserNotifications === 'function'
+        ? notificationService.subscribeToUserNotifications(
+            userId,
+            (incoming) => {
+              if (!incoming.complaint_id || incoming.complaint_id === id) {
+                refetch();
+              }
+            },
+            profile?.role,
+          )
+        : () => undefined;
+
+    const handleVisibility = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        refetch();
+      }
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibility);
+    }
+
+    return () => {
+      unsubNotif();
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibility);
+      }
+    };
+  }, [id, profile?.id, profile?.role, refetch]);
+
   const [additionalInfo, setAdditionalInfo] = useState('');
   const [isSubmittingReport, setIsSubmittingReport] = useState(false);
 
@@ -382,7 +416,10 @@ export function ComplaintDetailPage() {
         badge={
           <div className="flex flex-wrap items-center gap-2">
             <ComplaintSeverityBadge severity={complaint.severity} />
-            <ComplaintStatusBadge status={complaint.status} />
+            <ComplaintStatusBadge
+              status={complaint.status}
+              supervisorVerificationStatus={complaint.supervisor_verification_status}
+            />
             {(complaint.reopen_count ?? 0) > 0 ? (
               <Badge variant="warning">Reopened {complaint.reopen_count}x</Badge>
             ) : null}
@@ -653,9 +690,12 @@ export function ComplaintDetailPage() {
                   Supervisor Verification
                 </p>
                 {complaint.supervisor_verification_status === 'approved' ? (
-                  <Badge variant="success">Supervisor Verified</Badge>
-                ) : complaint.supervisor_verification_status === 'rejected' ? (
-                  <Badge variant="danger">Verification Rejected</Badge>
+                  <Badge variant="success">
+                    {complaint.status === 'closed' ? 'Verified & Completed' : 'Supervisor Verified'}
+                  </Badge>
+                ) : complaint.supervisor_verification_status === 'rejected' ||
+                  complaint.status === 'reopened' ? (
+                  <Badge variant="danger">Reopened – Verification Rejected</Badge>
                 ) : (
                   <Badge variant="warning">Pending Supervisor Verification</Badge>
                 )}
@@ -668,9 +708,18 @@ export function ComplaintDetailPage() {
                   inspection before final citizen confirmation.
                 </p>
               ) : null}
+              {complaint.supervisor_verification_status === 'rejected' ? (
+                <p className="text-xs font-medium text-red-700">
+                  Supervisor returned this complaint for additional rework. It is reopened and not
+                  marked completed.
+                </p>
+              ) : null}
               {complaint.supervisor_verified_at ? (
                 <p className="text-xs text-slate-500">
-                  Reviewed at {formatDateTime(complaint.supervisor_verified_at)}
+                  {complaint.supervisor_verification_status === 'approved'
+                    ? 'Verified at '
+                    : 'Reviewed at '}
+                  {formatDateTime(complaint.supervisor_verified_at)}
                 </p>
               ) : null}
             </div>

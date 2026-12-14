@@ -1,5 +1,5 @@
 import { Badge } from '@/components/ui/badge';
-import type { ComplaintSeverity, ComplaintStatus } from '@/types';
+import type { Complaint, ComplaintSeverity, ComplaintStatus } from '@/types';
 
 const STATUS_VARIANTS: Record<
   ComplaintStatus,
@@ -29,7 +29,20 @@ const STATUS_LABELS: Partial<Record<ComplaintStatus, string>> = {
   awaiting_verification: 'Pending Supervisor Verification',
 };
 
-export function ComplaintStatusBadge({ status }: { status: ComplaintStatus | string }) {
+export function ComplaintStatusBadge({
+  status,
+  supervisorVerificationStatus,
+}: {
+  status: ComplaintStatus | string;
+  supervisorVerificationStatus?: Complaint['supervisor_verification_status'];
+}) {
+  if (status === 'closed' && supervisorVerificationStatus === 'approved') {
+    return <Badge variant="success">Verified &amp; Completed</Badge>;
+  }
+  if (status === 'reopened' && supervisorVerificationStatus === 'rejected') {
+    return <Badge variant="danger">Reopened – Verification Rejected</Badge>;
+  }
+
   const variant = STATUS_VARIANTS[status as ComplaintStatus] ?? 'default';
   const label = STATUS_LABELS[status as ComplaintStatus] ?? status.replace('_', ' ');
   return (

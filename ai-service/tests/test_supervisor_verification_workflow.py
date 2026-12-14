@@ -304,7 +304,7 @@ class SupervisorVerificationWorkflowTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(south_resp.status_code, 403)
 
-        # 3. Active Central Zone Supervisor approves -> status='resolved', citizen & officer notified
+        # 3. Active Central Zone Supervisor approves -> status='closed', verified fields & citizen notified
         mock_db.get_user_from_token = AsyncMock(return_value={"id": "u-sup-central"})
         with patch("app.api.routes.risk.SupabaseBackendClient", return_value=mock_db):
             approve_resp = self.client.post(
@@ -314,19 +314,23 @@ class SupervisorVerificationWorkflowTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(approve_resp.status_code, 200)
         body = approve_resp.json()
-        self.assertEqual(body["new_status"], "resolved")
+        self.assertEqual(body["new_status"], "closed")
         self.assertEqual(body["supervisor_verification_status"], "approved")
         comp = mock_db._tables["complaints"][0]
-        self.assertEqual(comp["status"], "resolved")
+        self.assertEqual(comp["status"], "closed")
+        self.assertEqual(comp["supervisor_verification_status"], "approved")
         self.assertEqual(comp["supervisor_verified_by"], "u-sup-central")
+        self.assertIsNotNone(comp["supervisor_verified_at"])
+        self.assertEqual(comp["supervisor_verification_remarks"], "Verified valve seal photos cleanly.")
         self.assertIsNotNone(comp["resolved_at"])
-        self.assertEqual(mock_db._tables["complaint_history"][-1]["new_status"], "resolved")
+        self.assertEqual(mock_db._tables["complaint_history"][-1]["new_status"], "closed")
 
         citizen_res_notices = [
             n for n in mock_db._tables["notifications"]
             if n["user_id"] == "cit-1" and n["notification_type"] == "resolution"
         ]
         self.assertEqual(len(citizen_res_notices), 1)
+        self.assertIn("Verified & Completed", citizen_res_notices[0]["title"])
 
         # 4. Now Citizen verification unlocks and succeeds
         mock_db.get_user_from_token = AsyncMock(return_value={"id": "cit-1"})

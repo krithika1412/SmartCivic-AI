@@ -28,6 +28,7 @@ import { useAsyncQuery } from '@/hooks/useAsyncQuery';
 import { supabase } from '@/lib/supabase';
 import { formatDateTime } from '@/lib/utils';
 import { complaintService } from '@/services/complaintService';
+import { notificationService } from '@/services/notificationService';
 import { routingService } from '@/services/routingService';
 import { wardService } from '@/services/wardService';
 import type { ComplaintStatus } from '@/types';
@@ -35,19 +36,19 @@ import type { ComplaintStatus } from '@/types';
 const PAGE_SIZE = 10;
 let myComplaintsChannelSeq = 0;
 
-const STATUS_OPTIONS: ComplaintStatus[] = [
-  'submitted',
-  'triaged',
-  'assigned',
-  'accepted',
-  'in_progress',
-  'awaiting_verification',
-  'on_hold',
-  'escalated',
-  'resolved',
-  'closed',
-  'reopened',
-  'rejected',
+const STATUS_OPTIONS: Array<{ value: ComplaintStatus; label: string }> = [
+  { value: 'submitted', label: 'Submitted' },
+  { value: 'triaged', label: 'Triaged' },
+  { value: 'assigned', label: 'Assigned' },
+  { value: 'accepted', label: 'Accepted' },
+  { value: 'in_progress', label: 'In Progress' },
+  { value: 'awaiting_verification', label: 'Pending Supervisor Verification' },
+  { value: 'on_hold', label: 'On Hold' },
+  { value: 'escalated', label: 'Escalated' },
+  { value: 'resolved', label: 'Resolved' },
+  { value: 'closed', label: 'Verified & Completed (Closed)' },
+  { value: 'reopened', label: 'Reopened – Verification Rejected' },
+  { value: 'rejected', label: 'Rejected' },
 ];
 
 export function MyComplaintsPage() {
@@ -165,6 +166,19 @@ export function MyComplaintsPage() {
       }
     };
   }, [userId, refetch]);
+
+  useEffect(() => {
+    if (!userId || typeof notificationService.subscribeToUserNotifications !== 'function') {
+      return;
+    }
+    return notificationService.subscribeToUserNotifications(
+      userId,
+      () => {
+        refetch();
+      },
+      profile?.role,
+    );
+  }, [userId, profile?.role, refetch]);
 
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
@@ -372,9 +386,9 @@ export function MyComplaintsPage() {
             className="flex h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
           >
             <option value="">All Statuses</option>
-            {STATUS_OPTIONS.map((status) => (
-              <option key={status} value={status}>
-                {status.replace('_', ' ')}
+            {STATUS_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
               </option>
             ))}
           </select>
@@ -495,7 +509,10 @@ export function MyComplaintsPage() {
                               {c.complaint_number}
                             </span>
                             <ComplaintSeverityBadge severity={c.severity} />
-                            <ComplaintStatusBadge status={c.status} />
+                            <ComplaintStatusBadge
+                              status={c.status}
+                              supervisorVerificationStatus={c.supervisor_verification_status}
+                            />
                           </div>
 
                           <h3 className="truncate text-sm font-semibold text-navy-900">
@@ -506,6 +523,15 @@ export function MyComplaintsPage() {
                             <span className="font-medium text-slate-800">{c.category}</span>
                             {c.subcategory ? ` • ${c.subcategory}` : ''}
                           </p>
+                          {c.supervisor_verification_remarks ? (
+                            <p className="text-xs text-slate-700">
+                              <span className="font-medium">Supervisor remarks:</span>{' '}
+                              {c.supervisor_verification_remarks}
+                              {c.supervisor_verified_at
+                                ? ` • Reviewed ${formatDateTime(c.supervisor_verified_at)}`
+                                : ''}
+                            </p>
+                          ) : null}
 
                           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-0.5 text-xs text-slate-500">
                             <span className="inline-flex items-center gap-1">

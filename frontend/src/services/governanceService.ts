@@ -758,7 +758,7 @@ export const governanceService = {
     const nowIso = new Date().toISOString();
     const effectiveRemarks =
       trimmedRemarks || 'Supervisor verified completed field work and resolution evidence.';
-    const nextStatus: ComplaintStatus = params.decision === 'approved' ? 'resolved' : 'reopened';
+    const nextStatus: ComplaintStatus = params.decision === 'approved' ? 'closed' : 'reopened';
     const updatePayload: Record<string, unknown> = {
       status: nextStatus,
       supervisor_verification_status: params.decision,
@@ -789,7 +789,7 @@ export const governanceService = {
 
     const historyRemark =
       params.decision === 'approved'
-        ? `Supervisor verified resolution: ${effectiveRemarks}`
+        ? `Supervisor verified and completed complaint: ${effectiveRemarks}`
         : `Supervisor rejected resolution and reopened: ${effectiveRemarks}`;
 
     await supabase.from('complaint_history').insert({
@@ -806,8 +806,8 @@ export const governanceService = {
         {
           user_id: params.complaint.citizen_id,
           complaint_id: params.complaint.id,
-          title: `Your Complaint Has Been Resolved! (${params.complaint.complaint_number})`,
-          message: `Your complaint ${params.complaint.complaint_number} (${params.complaint.category}) has been verified and resolved by the Zone Supervisor. Remarks: ${effectiveRemarks}. Please review and submit your feedback.`,
+          title: `Complaint Verified & Completed: ${params.complaint.complaint_number}`,
+          message: `Your complaint ${params.complaint.complaint_number} (${params.complaint.category}) has been successfully verified and completed by the Zone Supervisor. Remarks: ${effectiveRemarks}. Please review and submit your feedback.`,
           notification_type: 'resolution',
           target_role: 'citizen',
           is_read: false,

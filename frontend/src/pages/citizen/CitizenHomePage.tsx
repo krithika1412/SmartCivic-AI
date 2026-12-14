@@ -19,11 +19,22 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { useAuth } from '@/contexts/AuthContext';
 import { useAsyncQuery } from '@/hooks/useAsyncQuery';
 import { formatDateTime } from '@/lib/utils';
+import { supabase } from '@/lib/supabase';
 import { complaintService } from '@/services/complaintService';
 import { notificationService } from '@/services/notificationService';
-import type { ComplaintHistory, NotificationItem } from '@/types';
+import type { ComplaintHistory, ComplaintMedia, NotificationItem } from '@/types';
 
-const PENDING_STATUSES = ['submitted', 'triaged', 'assigned', 'on_hold', 'escalated'];
+const PENDING_STATUSES = [
+  'submitted',
+  'triaged',
+  'assigned',
+  'accepted',
+  'awaiting_verification',
+  'on_hold',
+  'escalated',
+  'reopened',
+];
+let citizenHomeChannelSeq = 0;
 
 export function CitizenHomePage() {
   const { profile } = useAuth();
@@ -61,39 +72,121 @@ export function CitizenHomePage() {
     complaints.find((c) => c.id === selectedComplaintId) ?? complaints[0] ?? null;
 
   const [timeline, setTimeline] = useState<ComplaintHistory[]>([]);
+  const [resolutionProofs, setResolutionProofs] = useState<
+    Array<ComplaintMedia & { signedUrl: string | null }>
+  >([]);
   const [isLoadingTimeline, setIsLoadingTimeline] = useState(false);
 
+  const activeComplaintId = activeComplaint?.id;
+  const activeComplaintStatus = activeComplaint?.status;
+  const activeComplaintUpdatedAt = activeComplaint?.updated_at;
+
   useEffect(() => {
-    if (!activeComplaint?.id) {
-      setTimeline([]);
+    if (!activeComplaintId) {
       return;
     }
     let active = true;
-    setIsLoadingTimeline(true);
-    void complaintService.listComplaintHistory(activeComplaint.id).then((res) => {
+    const loadDetails = async () => {
+      setIsLoadingTimeline(true);
+      const historyRes = await complaintService.listComplaintHistory(activeComplaintId);
+      let proofList: Array<ComplaintMedia & { signedUrl: string | null }> = [];
+      if (typeof complaintService.listComplaintMedia === 'function') {
+        try {
+          const mediaRes = await complaintService.listComplaintMedia(activeComplaintId);
+          const officerProofs = (mediaRes.data ?? []).filter(
+            (m) => m.media_purpose === 'officer_resolution',
+          );
+          proofList = await Promise.all(
+            officerProofs.map(async (item) => ({
+              ...item,
+              signedUrl:
+                typeof complaintService.getSignedMediaUrl === 'function'
+                  ? await complaintService.getSignedMediaUrl(item.file_path)
+                  : null,
+            })),
+          );
+        } catch {
+          proofList = [];
+        }
+      }
       if (!active) return;
-      setTimeline(res.data ?? []);
+      setTimeline(historyRes.data ?? []);
+      setResolutionProofs(proofList);
       setIsLoadingTimeline(false);
-    });
+    };
+    void loadDetails();
     return () => {
       active = false;
     };
-  }, [activeComplaint?.id]);
+  }, [activeComplaintId, activeComplaintStatus, activeComplaintUpdatedAt]);
 
   useEffect(() => {
     if (!userId) return;
-    return notificationService.subscribeToUserNotifications(userId, (incoming: NotificationItem) => {
-      setNotifsData((prev) => {
-        const list = prev ?? [];
-        if (list.some((item) => item.id === incoming.id)) return list;
-        return [incoming, ...list];
-      });
-    });
-  }, [userId, setNotifsData]);
+    return notificationService.subscribeToUserNotifications(
+      userId,
+      (incoming: NotificationItem) => {
+        setNotifsData((prev) => {
+          const list = prev ?? [];
+          if (list.some((item) => item.id === incoming.id)) return list;
+          return [incoming, ...list];
+        });
+        refetchComplaints();
+      },
+      profile?.role,
+    );
+  }, [userId, profile?.role, setNotifsData, refetchComplaints]);
+
+  useEffect(() => {
+    if (
+      !supabase ||
+      !userId ||
+      typeof supabase.channel !== 'function' ||
+      import.meta.env.MODE === 'test'
+    ) {
+      return;
+    }
+
+    const client = supabase;
+    citizenHomeChannelSeq += 1;
+    const channelName = `citizen-home-complaints:${userId}:${citizenHomeChannelSeq}`;
+    let channel: ReturnType<typeof client.channel> | null = null;
+
+    try {
+      channel = client.channel(channelName);
+      channel.on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'complaints',
+          filter: `citizen_id=eq.${userId}`,
+        },
+        () => {
+          refetchComplaints();
+        },
+      );
+      channel.subscribe();
+    } catch {
+      // Realtime errors never crash Citizen Dashboard
+    }
+
+    return () => {
+      if (channel && typeof client.removeChannel === 'function') {
+        void client.removeChannel(channel);
+      }
+    };
+  }, [userId, refetchComplaints]);
 
   const pendingCount = complaints.filter((c) => PENDING_STATUSES.includes(c.status)).length;
   const inProgressCount = complaints.filter((c) => c.status === 'in_progress').length;
-  const resolvedCount = complaints.filter((c) => ['resolved', 'closed'].includes(c.status)).length;
+  const resolvedCount = complaints.filter(
+    (c) =>
+      ['resolved', 'closed'].includes(c.status) &&
+      c.supervisor_verification_status !== 'pending' &&
+      c.supervisor_verification_status !== 'rejected',
+  ).length;
+  const visibleTimeline = activeComplaintId ? timeline : [];
+  const visibleProofs = activeComplaintId ? resolutionProofs : [];
 
   const handleRefreshAll = () => {
     refetchComplaints();
@@ -150,7 +243,7 @@ export function CitizenHomePage() {
         </Card>
         <Card>
           <CardHeader className="pb-2">
-            <CardDescription>Resolved</CardDescription>
+            <CardDescription>Completed / Verified</CardDescription>
             <CardTitle className="text-2xl text-emerald-700">
               {isLoadingComplaints ? '—' : resolvedCount}
             </CardTitle>
@@ -219,10 +312,22 @@ export function CitizenHomePage() {
                           </span>{' '}
                           • {item.category} • {formatDateTime(item.created_at)}
                         </p>
+                        {item.supervisor_verification_remarks ? (
+                          <p className="mt-1 text-xs text-slate-700">
+                            <span className="font-medium">Supervisor remarks:</span>{' '}
+                            {item.supervisor_verification_remarks}
+                            {item.supervisor_verified_at
+                              ? ` (${formatDateTime(item.supervisor_verified_at)})`
+                              : ''}
+                          </p>
+                        ) : null}
                       </button>
                       <div className="flex flex-wrap items-center gap-2">
                         <ComplaintSeverityBadge severity={item.severity} />
-                        <ComplaintStatusBadge status={item.status} />
+                        <ComplaintStatusBadge
+                          status={item.status}
+                          supervisorVerificationStatus={item.supervisor_verification_status}
+                        />
                         <Link to={`/citizen/complaints/${item.id}`}>
                           <Button variant="outline" size="sm">
                             Details
@@ -327,7 +432,51 @@ export function CitizenHomePage() {
             </Link>
           ) : null}
         </CardHeader>
-        <CardContent>
+        <CardContent className="space-y-4">
+          {activeComplaint &&
+          (activeComplaint.supervisor_verification_status === 'approved' ||
+            activeComplaint.supervisor_verification_status === 'rejected' ||
+            Boolean(activeComplaint.supervisor_verification_remarks) ||
+            visibleProofs.length > 0) ? (
+            <div
+              data-testid="dashboard-supervisor-summary"
+              className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-2.5 text-xs"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="font-semibold uppercase text-slate-500">
+                  Supervisor Verification &amp; Resolution Proof
+                </p>
+                <ComplaintStatusBadge
+                  status={activeComplaint.status}
+                  supervisorVerificationStatus={activeComplaint.supervisor_verification_status}
+                />
+              </div>
+              {activeComplaint.supervisor_verification_remarks ? (
+                <p className="text-sm text-slate-800">
+                  {activeComplaint.supervisor_verification_remarks}
+                </p>
+              ) : null}
+              {activeComplaint.supervisor_verified_at ? (
+                <p className="text-slate-500">
+                  Verified / Reviewed at {formatDateTime(activeComplaint.supervisor_verified_at)}
+                </p>
+              ) : null}
+              {visibleProofs.length > 0 ? (
+                <div className="grid grid-cols-2 gap-2 pt-1 sm:grid-cols-4">
+                  {visibleProofs.map((img) =>
+                    img.signedUrl ? (
+                      <img
+                        key={img.id}
+                        src={img.signedUrl}
+                        alt="Officer resolution proof"
+                        className="h-20 w-full rounded-lg border border-slate-200 object-cover"
+                      />
+                    ) : null,
+                  )}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
           {!activeComplaint ? (
             <EmptyState
               title="No complaint selected"
@@ -335,14 +484,14 @@ export function CitizenHomePage() {
             />
           ) : isLoadingTimeline ? (
             <LoadingState message="Loading status timeline..." className="py-6" />
-          ) : timeline.length === 0 ? (
+          ) : visibleTimeline.length === 0 ? (
             <EmptyState
               title="Awaiting first status transition"
               description="Timeline events are logged automatically as your complaint moves from submission to resolution."
             />
           ) : (
             <ol className="relative ml-3 space-y-4 border-l-2 border-slate-200 pl-6">
-              {timeline.map((event) => (
+              {visibleTimeline.map((event) => (
                 <li key={event.id} className="relative">
                   <span className="absolute -left-[31px] top-1 h-3 w-3 rounded-full border-2 border-white bg-teal-600" />
                   <div className="flex flex-wrap items-center gap-2">

@@ -36,6 +36,12 @@ vi.mock('@/services/governanceService', () => ({
   },
 }));
 
+vi.mock('@/services/notificationService', () => ({
+  notificationService: {
+    subscribeToUserNotifications: vi.fn(() => () => undefined),
+  },
+}));
+
 const citizenProfile: UserProfile = {
   id: 'cit-1',
   full_name: 'Citizen One',

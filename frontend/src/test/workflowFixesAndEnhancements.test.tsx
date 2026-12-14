@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { toast } from 'sonner';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Session, User } from '@supabase/supabase-js';
 import { TopNav } from '@/components/layout/TopNav';
 import { AuthContext, type AuthContextValue } from '@/contexts/AuthContext';
@@ -63,6 +63,10 @@ function makeAuth(role: UserRole = 'citizen'): AuthContextValue {
     refreshProfile: vi.fn(),
   };
 }
+
+beforeEach(() => {
+  vi.spyOn(notificationService, 'subscribeToUserNotifications').mockReturnValue(() => undefined);
+});
 
 describe('Complaint workflow bug fixes & enhancements', () => {
   afterEach(() => {

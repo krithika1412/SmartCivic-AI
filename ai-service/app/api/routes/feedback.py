@@ -426,7 +426,7 @@ async def supervisor_verify_complaint_resolution(
         if target_off.get("department_id"):
             assigned_dept_id = target_off["department_id"]
 
-    next_status = "resolved" if payload.decision == "approved" else "reopened"
+    next_status = "closed" if payload.decision == "approved" else "reopened"
     comp_number = str(comp.get("complaint_number") or complaint_id)
 
     update_fields: Dict[str, Any] = {
@@ -442,7 +442,7 @@ async def supervisor_verify_complaint_resolution(
     await client.update_rows("complaints", update_fields, filters={"id": f"eq.{complaint_id}"})
 
     history_remark = (
-        f"Supervisor verified resolution: {effective_remarks}"
+        f"Supervisor verified and completed complaint: {effective_remarks}"
         if payload.decision == "approved"
         else f"Supervisor rejected resolution and reopened: {effective_remarks}"
     )
@@ -463,10 +463,10 @@ async def supervisor_verify_complaint_resolution(
             {
                 "user_id": comp["citizen_id"],
                 "complaint_id": complaint_id,
-                "title": f"Your Complaint Has Been Resolved! ({comp_number})",
+                "title": f"Complaint Verified & Completed: {comp_number}",
                 "message": (
                     f"Your complaint {comp_number} ({comp.get('category', 'Civic issue')}) has been "
-                    f"supervisor verified and marked resolved. Remarks: {effective_remarks}. "
+                    f"successfully verified and completed by the Zone Supervisor. Remarks: {effective_remarks}. "
                     "Please review the resolution details and provide your feedback."
                 ),
                 "notification_type": "resolution",

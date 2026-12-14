@@ -12,7 +12,7 @@ import { complaintService } from '@/services/complaintService';
 import { duplicateService } from '@/services/duplicateService';
 import { notificationService } from '@/services/notificationService';
 import { wardService } from '@/services/wardService';
-import type { Complaint, UserProfile } from '@/types';
+import type { Complaint, NotificationItem, UserProfile } from '@/types';
 
 vi.mock('@/components/maps/CivicLocationMap', () => ({
   CivicLocationMap: ({
@@ -136,6 +136,7 @@ function renderCitizenRoute(initialEntry: string, element: React.ReactNode) {
 describe('Citizen Portal', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    vi.spyOn(notificationService, 'subscribeToUserNotifications').mockReturnValue(() => undefined);
   });
 
   it('renders Citizen Dashboard metrics, timeline, notifications, and quick report CTA', async () => {
@@ -595,5 +596,131 @@ describe('Citizen Portal', () => {
       );
     });
     expect(await screen.findByText('You supported existing incident SC-2026-00010')).toBeInTheDocument();
+  });
+
+  it('shows Completed / Verified and Reopened – Verification Rejected counts, supervisor remarks, proof, filters, and updates live on Realtime notification', async () => {
+    const initialComplaints: Complaint[] = [
+      {
+        ...sampleComplaints[0],
+        id: 'cmp-await',
+        complaint_number: 'SC-2026-00011',
+        title: 'Broken valve pending verification',
+        status: 'awaiting_verification',
+        supervisor_verification_status: 'pending',
+      },
+      {
+        ...sampleComplaints[1],
+        id: 'cmp-rej',
+        complaint_number: 'SC-2026-00012',
+        title: 'Drain cover rework needed',
+        status: 'reopened',
+        supervisor_verification_status: 'rejected',
+        supervisor_verified_at: '2026-12-12T10:00:00Z',
+        supervisor_verification_remarks: 'Cover hinge loose on inspection.',
+        resolved_at: null,
+      },
+    ];
+    const approvedComplaints: Complaint[] = [
+      {
+        ...initialComplaints[0],
+        status: 'closed',
+        supervisor_verification_status: 'approved',
+        supervisor_verified_at: '2026-12-14T14:00:00Z',
+        supervisor_verification_remarks: 'Supervisor inspected valve seal and marked completed.',
+        resolved_at: '2026-12-14T14:00:00Z',
+      },
+      initialComplaints[1],
+    ];
+
+    const listSpy = vi
+      .spyOn(complaintService, 'listMyComplaints')
+      .mockResolvedValueOnce({ data: initialComplaints, error: null })
+      .mockResolvedValueOnce({ data: approvedComplaints, error: null })
+      .mockResolvedValueOnce({ data: approvedComplaints, error: null });
+
+    vi.spyOn(complaintService, 'listComplaintHistory').mockResolvedValue({ data: [], error: null });
+    vi.spyOn(complaintService, 'listComplaintMedia').mockResolvedValue({
+      data: [
+        {
+          id: 'med-res-1',
+          complaint_id: 'cmp-await',
+          file_path: 'off/proof.jpg',
+          media_type: 'image',
+          media_purpose: 'officer_resolution',
+          uploaded_at: '2026-12-14T13:30:00Z',
+        },
+      ],
+      error: null,
+    });
+    vi.spyOn(complaintService, 'getSignedMediaUrl').mockResolvedValue(
+      'https://example.com/citizen-proof.jpg',
+    );
+    vi.spyOn(notificationService, 'listForUser').mockResolvedValue({ data: [], error: null });
+
+    const dashNotifRef: { cb: ((n: NotificationItem) => void) | null } = { cb: null };
+    vi.spyOn(notificationService, 'subscribeToUserNotifications').mockImplementation((_u, cb) => {
+      dashNotifRef.cb = cb;
+      return () => undefined;
+    });
+
+    const { unmount } = renderCitizenRoute('/citizen', <CitizenHomePage />);
+
+    expect(await screen.findByText('Broken valve pending verification')).toBeInTheDocument();
+    // Before approval: 2 pending (awaiting_verification + reopened), 0 Completed / Verified
+    expect(screen.getAllByText('Pending Supervisor Verification').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText('Reopened – Verification Rejected').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText(/Cover hinge loose on inspection\./).length).toBeGreaterThanOrEqual(1);
+
+    // Simulate Supervisor approval notification arriving -> dashboard refetches immediately
+    dashNotifRef.cb?.({
+      id: 'n-complete-1',
+      user_id: 'cit-1',
+      complaint_id: 'cmp-await',
+      title: 'Complaint Verified & Completed: SC-2026-00011',
+      message: 'Verified and completed.',
+      notification_type: 'resolution',
+      target_role: 'citizen',
+      is_read: false,
+      created_at: '2026-12-14T14:00:00Z',
+    });
+
+    await waitFor(() => {
+      expect(listSpy).toHaveBeenCalledTimes(2);
+    });
+    expect(
+      (await screen.findAllByText('Verified & Completed')).length,
+    ).toBeGreaterThanOrEqual(1);
+    expect(
+      screen.getAllByText('Supervisor inspected valve seal and marked completed.').length,
+    ).toBeGreaterThanOrEqual(1);
+    expect(screen.getByAltText('Officer resolution proof')).toHaveAttribute(
+      'src',
+      'https://example.com/citizen-proof.jpg',
+    );
+    // Counts updated: 1 pending (reopened), 0 in progress, 1 Completed / Verified
+    expect(screen.getByText('Completed / Verified').closest('div')?.parentElement).toHaveTextContent(
+      '1',
+    );
+    expect(screen.getByText('Pending / Triaged').closest('div')?.parentElement).toHaveTextContent(
+      '1',
+    );
+
+    unmount();
+
+    // Verify MyComplaintsPage status filter works for closed ('Verified & Completed') and reopened ('Reopened – Verification Rejected')
+    vi.spyOn(complaintService, 'listCategories').mockResolvedValue({ data: [], error: null });
+    renderCitizenRoute('/citizen/complaints', <MyComplaintsPage />);
+
+    expect(await screen.findByText('SC-2026-00011')).toBeInTheDocument();
+    expect(screen.getByText('SC-2026-00012')).toBeInTheDocument();
+
+    const statusSelect = screen.getByLabelText('Filter by status');
+    fireEvent.change(statusSelect, { target: { value: 'closed' } });
+    expect(screen.getByText('SC-2026-00011')).toBeInTheDocument();
+    expect(screen.queryByText('SC-2026-00012')).not.toBeInTheDocument();
+
+    fireEvent.change(statusSelect, { target: { value: 'reopened' } });
+    expect(screen.getByText('SC-2026-00012')).toBeInTheDocument();
+    expect(screen.queryByText('SC-2026-00011')).not.toBeInTheDocument();
   });
 });
